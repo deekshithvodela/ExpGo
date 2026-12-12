@@ -1,0 +1,35 @@
+# Dependencies & Build
+node_modules/
+dist/
+dist-ssr/
+*.local
+*.tsbuildinfo
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Local AI Planning, Reference Inputs & Scratch
+implementation_plan.md
+input/
+Input/
+
+# Logs & Editor
+logs/
+*.log
+npm-debug.log*
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Test artifacts
+coverage/
+test-results/
+playwright-report/
+
