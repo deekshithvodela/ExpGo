@@ -14,9 +14,9 @@
 - `data-testid`: `hd-camera-modal` (L104), `hd-camera-snap-btn` (L147)
 
 ### `src/components/KmcCampusMap.tsx`
-- L23: `interface SurveyOverlayPin`
-- L1356: `function KmcCampusMap`
-- `data-testid`: `delegate-avatar-core` (L641), `delegate-avatar-core` (L650), `pogo-webgl-stage` (L834), `zoomed-out-overview-map` (L974), `overview-delegate-dot` (L1232), `picked-coord-marker` (L1267), `kmc-campus-map` (L1477), `close-campus-map-btn` (L1513), `map-mode-pogo-btn` (L1529), `map-mode-overview-btn` (L1543), `toggle-map-fullscreen-btn` (L1555), `map-nav-target-select` (L1574), `studio-gps-telemetry` (L1644), `studio-refresh-gps-btn` (L1678), `geofence-status-banner` (L1691), `open-maps-to-kmc-btn` (L1729), `retry-gps-btn` (L1739), `inapp-turn-banner` (L1750), `weak-gps-badge` (L1757), `simulate-walk-step-btn` (L1777), `map-recenter-btn` (L1807), `map-tilt-btn` (L1818), `map-zoom-in-btn` (L1840), `map-zoom-out-btn` (L1852), `pogo-radar-drawer` (L1970), `pogo-radar-trigger-btn` (L2042)
+- L30: `interface SurveyOverlayPin`
+- L1375: `function KmcCampusMap`
+- `data-testid`: `delegate-avatar-core` (L656), `delegate-avatar-core` (L665), `pogo-webgl-stage` (L835), `zoomed-out-overview-map` (L977), `overview-delegate-dot` (L1235), `overview-heading-cone` (L1251), `picked-coord-marker` (L1286), `kmc-campus-map` (L1505), `close-campus-map-btn` (L1541), `map-mode-pogo-btn` (L1557), `map-mode-overview-btn` (L1571), `toggle-map-fullscreen-btn` (L1583), `map-nav-target-select` (L1602), `studio-gps-telemetry` (L1672), `studio-refresh-gps-btn` (L1713), `location-permission-prompt` (L1729), `enable-precise-gps-btn` (L1770), `dismiss-gps-prompt-btn` (L1783), `permission-steps-hint` (L1791), `geofence-status-banner` (L1803), `open-maps-to-kmc-btn` (L1850), `retry-gps-btn` (L1863), `inapp-turn-banner` (L1874), `weak-gps-badge` (L1881), `simulate-walk-step-btn` (L1901), `map-recenter-btn` (L1932), `map-tilt-btn` (L1943), `map-zoom-in-btn` (L1965), `map-zoom-out-btn` (L1977), `pogo-radar-drawer` (L2096), `pogo-radar-trigger-btn` (L2168)
 
 ### `src/components/QrScannerPanel.tsx`
 - L13: `function QrScannerPanel`
@@ -46,17 +46,26 @@
 ### `src/hooks/useCampusNavigation.ts`
 - L5: `type MapViewMode`
 - L6: `type GpsQuality`
-- L8: `interface RawGpsSample`
-- L16: `const KMC_CAMPUS_BOUNDS`
-- L23: `function isInsideKmcCampus`
-- L32: `interface DelegatePosition`
-- L45: `function filterGpsSample`
-- L95: `function projectLatLngToPercent`
-- L106: `function unprojectPercentToLatLng`
-- L117: `function haversineMeters`
-- L132: `function formatDistance`
-- L137: `function estimateWalkMinutes`
-- L141: `function useCampusNavigation`
+- L7: `type GpsPermissionState`
+- L8: `type CompassPermissionState`
+- L9: `type GpsErrorCode`
+- L11: `const MAX_VALID_CAMPUS_GPS_ACCURACY_M`
+- L13: `interface RawGpsSample`
+- L21: `const KMC_CAMPUS_BOUNDS`
+- L28: `function isInsideKmcCampus`
+- L37: `interface DelegatePosition`
+- L49: `function normalizeDegrees`
+- L53: `function smoothHeadingDegrees`
+- L61: `function extractCompassHeading`
+- L78: `function formatCardinalHeading`
+- L85: `function classifyGpsPosition`
+- L155: `function filterGpsSample`
+- L210: `function projectLatLngToPercent`
+- L221: `function unprojectPercentToLatLng`
+- L232: `function haversineMeters`
+- L247: `function formatDistance`
+- L252: `function estimateWalkMinutes`
+- L284: `function useCampusNavigation`
 
 ### `src/hooks/useOnlineStatus.ts`
 - L3: `function useOnlineStatus`
@@ -86,8 +95,8 @@
 - `data-testid`: `admin-gamification-tab` (L100)
 
 ### `src/pages/admin/MapAdminTab.tsx`
-- L165: `function MapAdminTab`
-- `data-testid`: `toggle-panel-survey-btn` (L695), `toggle-panel-add-btn` (L711), `toggle-panel-locations-btn` (L722), `toggle-panel-overlays-btn` (L738), `top-export-bundle-btn` (L750), `map-picked-action-bar` (L790), `open-add-from-pin-btn` (L819), `quick-open-walk-btn` (L882), `walk-minimized-bar` (L894), `toggle-walk-recorder-btn` (L928), `drop-gps-survey-pin-btn` (L940), `survey-camera-hd-btn` (L951), `expand-walk-btn` (L962), `add-location-form` (L977), `map-loc-type-input` (L1003), `map-loc-name-input` (L1020), `map-loc-lat-input` (L1051), `map-loc-lng-input` (L1059), `capture-gps-btn` (L1071), `map-icon-file-input` (L1087), `map-icon-preview` (L1101), `save-map-location-btn` (L1132), `field-gps-recorder` (L1140), `survey-storage-badge` (L1144), `survey-breadcrumbs-count` (L1147), `survey-pins-count` (L1150), `minimize-walk-btn` (L1162), `toggle-walk-recorder-btn` (L1188), `drop-gps-survey-pin-btn` (L1200), `export-walk-bundle-btn` (L1212), `clear-survey-draft-btn` (L1224), `survey-pin-tag-select` (L1237), `survey-pin-label-input` (L1252), `survey-camera-hd-btn` (L1265), `survey-mobile-camera-input` (L1283), `survey-photo-upload-input` (L1300), `walk-autodrop-toggle-btn` (L1311), `undo-last-pin-btn` (L1324), `pin-selected-map-spot-btn` (L1338), `pending-media-strip` (L1350), `captured-pins-list` (L1385), `locations-manager-panel` (L1435), `load-sample-locations-btn` (L1445), `delete-all-locations-btn` (L1456), `overlays-panel` (L1536), `toggle-block-ids-btn` (L1545), `toggle-saved-pins-btn` (L1556), `toggle-survey-pin-click-btn` (L1567), `admin-map-tab` (L1587)
+- L175: `function MapAdminTab`
+- `data-testid`: `toggle-panel-survey-btn` (L711), `toggle-panel-add-btn` (L727), `toggle-panel-locations-btn` (L738), `toggle-panel-overlays-btn` (L754), `top-export-bundle-btn` (L766), `map-picked-action-bar` (L806), `open-add-from-pin-btn` (L835), `quick-open-walk-btn` (L898), `walk-minimized-bar` (L910), `toggle-walk-recorder-btn` (L944), `drop-gps-survey-pin-btn` (L956), `survey-camera-hd-btn` (L967), `expand-walk-btn` (L978), `add-location-form` (L993), `map-loc-type-input` (L1019), `map-loc-name-input` (L1036), `map-loc-lat-input` (L1067), `map-loc-lng-input` (L1075), `capture-gps-btn` (L1087), `map-icon-file-input` (L1103), `map-icon-preview` (L1117), `save-map-location-btn` (L1148), `field-gps-recorder` (L1156), `survey-storage-badge` (L1160), `survey-breadcrumbs-count` (L1163), `survey-pins-count` (L1166), `minimize-walk-btn` (L1178), `toggle-walk-recorder-btn` (L1204), `drop-gps-survey-pin-btn` (L1216), `export-walk-bundle-btn` (L1228), `clear-survey-draft-btn` (L1240), `survey-pin-tag-select` (L1253), `survey-pin-label-input` (L1268), `survey-camera-hd-btn` (L1281), `survey-mobile-camera-input` (L1299), `survey-photo-upload-input` (L1316), `walk-autodrop-toggle-btn` (L1327), `undo-last-pin-btn` (L1340), `pin-selected-map-spot-btn` (L1354), `pending-media-strip` (L1366), `captured-pins-list` (L1401), `locations-manager-panel` (L1451), `load-sample-locations-btn` (L1461), `delete-all-locations-btn` (L1472), `overlays-panel` (L1552), `toggle-block-ids-btn` (L1561), `toggle-saved-pins-btn` (L1572), `toggle-survey-pin-click-btn` (L1583), `admin-map-tab` (L1603)
 
 ### `src/pages/admin/QrAdminTab.tsx`
 - L40: `function QrAdminTab`

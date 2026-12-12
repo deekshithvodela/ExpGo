@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { HdCameraModal } from '../../components/HdCameraModal';
 import { KmcCampusMap } from '../../components/KmcCampusMap';
-import { haversineMeters, type RawGpsSample } from '../../hooks/useCampusNavigation';
+import { MAX_VALID_CAMPUS_GPS_ACCURACY_M, haversineMeters, type RawGpsSample } from '../../hooks/useCampusNavigation';
 import { SANDBOX_SAMPLE_LOCATIONS } from '../../services/sandboxStore';
 import { getSupabaseClient, isSandboxMode } from '../../services/supabaseClient';
 import { createSurveyBundleZipBlob } from '../../services/surveyBundle';
@@ -143,22 +143,32 @@ async function acquireGpsWithFallback(recentFix?: GpsFixSample | null): Promise<
     return { ...recentFix, source: 'warm_cache' };
   }
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
-    if (recentFix && now - recentFix.updatedAt <= 120000) {
+    if (
+      recentFix &&
+      now - recentFix.updatedAt <= 120000 &&
+      recentFix.accuracy <= MAX_VALID_CAMPUS_GPS_ACCURACY_M
+    ) {
       return { ...recentFix, source: 'stale_cache' };
     }
     throw new Error('Browser Geolocation API is unavailable.');
   }
   try {
-    return await requestPosition({ enableHighAccuracy: true, timeout: 3500, maximumAge: 5000 });
-  } catch {
-    try {
-      return await requestPosition({ enableHighAccuracy: false, timeout: 2500, maximumAge: 30000 });
-    } catch (err2) {
-      if (recentFix && Date.now() - recentFix.updatedAt <= 120000) {
-        return { ...recentFix, source: 'stale_cache' };
-      }
-      throw err2 instanceof Error ? err2 : new Error('Timeout expired');
+    const pos = await requestPosition({ enableHighAccuracy: true, timeout: 4500, maximumAge: 3000 });
+    if (pos.accuracy > MAX_VALID_CAMPUS_GPS_ACCURACY_M) {
+      throw new Error(
+        `Only Approximate GPS (±${Math.round(pos.accuracy)} m) active — enable Precise Location or tap map.`
+      );
     }
+    return pos;
+  } catch (err) {
+    if (
+      recentFix &&
+      Date.now() - recentFix.updatedAt <= 120000 &&
+      recentFix.accuracy <= MAX_VALID_CAMPUS_GPS_ACCURACY_M
+    ) {
+      return { ...recentFix, source: 'stale_cache' };
+    }
+    throw err instanceof Error ? err : new Error('Timeout expired');
   }
 }
 
@@ -216,6 +226,12 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
 
   const handleLiveGpsFix = useCallback((fix: RawGpsSample) => {
     const acc = typeof fix.acc === 'number' ? Math.round(fix.acc) : 15;
+    if (acc > MAX_VALID_CAMPUS_GPS_ACCURACY_M) {
+      if (recordingWalkRef.current) {
+        setGpsAccNote(`Approximate GPS (±${acc} m) — enable Precise Location`);
+      }
+      return;
+    }
     const sampleFix: GpsFixSample = {
       lat: fix.lat,
       lng: fix.lng,

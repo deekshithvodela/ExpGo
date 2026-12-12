@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { KMC_CAMPUS_BUILDINGS_GEOJSON } from '../../src/data/kmcCampusGeoJson';
 import {
+  classifyGpsPosition,
+  extractCompassHeading,
   filterGpsSample,
   isInsideKmcCampus,
   projectLatLngToPercent,
+  smoothHeadingDegrees,
   unprojectPercentToLatLng,
 } from '../../src/hooks/useCampusNavigation';
 import { bearingDegrees, computeInAppCampusRoute } from '../../src/utils/campusRouter';
@@ -109,5 +112,63 @@ describe('GPS Noise Filter & Drift Smoothing', () => {
       expect(back.xPct).toBeCloseTo(pt.xRatio * 100, 6);
       expect(back.yPct).toBeCloseTo(pt.yRatio * 100, 6);
     }
+  });
+
+  it('rejects ±2000m coarse fixes from overriding real GNSS locks or claiming On KMC Campus', () => {
+    const validLock15m = filterGpsSample(null, {
+      lat: 18.00052,
+      lng: 79.59064,
+      acc: 15,
+      updatedAt: 1000,
+    });
+    const delayedCoarse = filterGpsSample(validLock15m, {
+      lat: 17.999,
+      lng: 79.589,
+      acc: 2000,
+      updatedAt: (validLock15m.updatedAt ?? 1000) + 95000,
+    });
+    expect(delayedCoarse.lat).toBeCloseTo(18.00052, 5);
+    expect(delayedCoarse.acc).toBe(15);
+
+    const anchor = { lat: 18.0008, lng: 79.5907 };
+    const gate = { lat: 17.99876, lng: 79.58955 };
+
+    const coarseInsideKmc = classifyGpsPosition(
+      { lat: 18.0005, lng: 79.5906, acc: 2000 },
+      null,
+      anchor,
+      gate,
+      false
+    );
+    expect(coarseInsideKmc.source).toBe('gps_coarse_approximate');
+
+    const coarseAllowedBasic = classifyGpsPosition(
+      { lat: 18.0005, lng: 79.5906, acc: 2000 },
+      null,
+      anchor,
+      gate,
+      true
+    );
+    expect(coarseAllowedBasic.source).toBe('gps_coarse_approximate');
+
+    const coarseFarOffCampus = classifyGpsPosition(
+      { lat: 17.385, lng: 78.4867, acc: 2000 },
+      null,
+      anchor,
+      gate,
+      true
+    );
+    expect(coarseFarOffCampus.source).toBe('gps_off_campus_preview');
+  });
+
+  it('smooths compass headings across 0/360 and extracts Chrome/Safari headings', () => {
+    const wrapped = smoothHeadingDegrees(355, 5, 0.5);
+    expect(wrapped < 2 || wrapped > 358).toBe(true);
+
+    expect(extractCompassHeading({ alpha: 270, absolute: true }, 0)).toBe(90);
+    expect(extractCompassHeading({ alpha: 270, absolute: true }, 90)).toBe(180);
+    expect(extractCompassHeading({ alpha: 270, absolute: false }, 0)).toBeNull();
+    expect(extractCompassHeading({ webkitCompassHeading: 135 }, 0)).toBe(135);
+    expect(extractCompassHeading({ webkitCompassHeading: 90 }, 90)).toBe(90);
   });
 });

@@ -110,6 +110,13 @@ async function main() {
     await page.waitForSelector('[data-testid="studio-gps-telemetry"]:has-text("18.00145")');
     await page.click('[data-testid="map-mode-overview-btn"]');
     await page.waitForSelector('[data-testid="overview-delegate-dot"]');
+    await page.evaluate(() => {
+      const ev = new Event('deviceorientationabsolute');
+      Object.defineProperty(ev, 'alpha', { value: 270 });
+      Object.defineProperty(ev, 'absolute', { value: true });
+      window.dispatchEvent(ev);
+    });
+    await page.waitForSelector('[data-testid="overview-heading-cone"][data-heading="90"]');
     const dotCoords = await page.evaluate(() => {
       const el = document.querySelector('[data-testid="overview-delegate-dot"]');
       return { lat: el?.getAttribute('data-lat'), lng: el?.getAttribute('data-lng') };
@@ -118,6 +125,10 @@ async function main() {
       throw new Error(`Expected live overview red dot to move to 18.001450, 79.591250; got ${JSON.stringify(dotCoords)}`);
     }
     await page.click('[data-testid="map-mode-pogo-btn"]');
+    const hasWebglStage = (await page.locator('[data-testid="pogo-webgl-stage"]').count()) > 0;
+    if (hasWebglStage) {
+      await page.waitForSelector('[data-testid="avatar-heading-cone"][data-heading="90"]');
+    }
 
     // Test Walk Mode GPS drop latency, single-scroll pin list, Minimize -> Mini-Bar -> Expand, Overlays & 360px overflow
     await page.click('[data-testid="toggle-panel-survey-btn"]');
@@ -158,8 +169,8 @@ async function main() {
     await page.click('[data-testid="toggle-panel-overlays-btn"]');
     await page.waitForSelector('[data-testid="overlays-panel"]');
     await page.click('[data-testid="toggle-panel-overlays-btn"]');
-    // Restore off-campus coordinates before Delegate Card geofence test
-    await context.setGeolocation({ latitude: 17.95, longitude: 79.55, accuracy: 15 });
+    // Prepare ±2000m coarse lock near KMC centroid to verify Delegate Card never lies "On KMC Campus" and shows Enable / No thanks
+    await context.setGeolocation({ latitude: 18.0005, longitude: 79.5906, accuracy: 2000 });
 
     await page.waitForSelector('[data-testid="toggle-panel-locations-btn"]');
     // Confirm clean slate starts with 0 locations, load samples inside full-view map HUD
@@ -186,6 +197,17 @@ async function main() {
     await page.click('[data-testid="open-campus-map-btn"]');
     await page.waitForSelector('.pogo-fullscreen');
     await page.waitForSelector('[data-testid="geofence-status-banner"]');
+    // Coarse ±2000m lock MUST show permission prompt (Enable + No thanks) and NOT claim "On KMC Campus"
+    await page.waitForSelector('[data-testid="location-permission-prompt"]');
+    const coarseBannerText = await page.textContent('[data-testid="geofence-status-banner"]');
+    if (!coarseBannerText || coarseBannerText.includes('On KMC Campus') || !coarseBannerText.includes('2000')) {
+      throw new Error(`Expected coarse ±2000m warning (never On KMC Campus), got: ${coarseBannerText}`);
+    }
+    await page.click('[data-testid="dismiss-gps-prompt-btn"]');
+    await page.waitForSelector('text=Basic Map (±2000m)');
+    // Switch back to off-campus precise geolocation and verify commute button
+    await context.setGeolocation({ latitude: 17.95, longitude: 79.55, accuracy: 15 });
+    await page.click('[data-testid="retry-gps-btn"]');
     await page.waitForSelector('[data-testid="open-maps-to-kmc-btn"]');
     // Verify Pokeball center orb removed and avatar core + pulse ring share centered coordinates
     const orbCount = await page.locator('[data-testid="pogo-center-orb"]').count();

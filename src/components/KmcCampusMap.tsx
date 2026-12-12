@@ -12,7 +12,14 @@ setWorkerUrl(maplibreWorkerUrl);
 import { APIProvider, Map as GoogleMap, Marker, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
 import { Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Footprints, Layers, MapPin, Minus, Navigation2, Plus, RefreshCw, Rotate3d, X } from 'lucide-react';
 import type { MapCategory, MapLocation } from '../types/domain';
-import { formatDistance, isInsideKmcCampus, useCampusNavigation, type RawGpsSample } from '../hooks/useCampusNavigation';
+import {
+  MAX_VALID_CAMPUS_GPS_ACCURACY_M,
+  formatCardinalHeading,
+  formatDistance,
+  isInsideKmcCampus,
+  useCampusNavigation,
+  type RawGpsSample,
+} from '../hooks/useCampusNavigation';
 import type { InAppRouteResult } from '../utils/campusRouter';
 import {
   KMC_CAMPUS_BUILDINGS_GEOJSON,
@@ -54,33 +61,19 @@ interface KmcCampusMapProps {
 
 const KMC_QUERY = 'Kakatiya Medical College, Warangal, Telangana, India';
 
-function buildAccuracyCircleGeoJson(lng: number, lat: number, radiusMeters?: number) {
-  if (!radiusMeters || !Number.isFinite(radiusMeters) || radiusMeters <= 0) {
-    return { type: 'FeatureCollection' as const, features: [] };
-  }
-  const clamped = Math.min(180, Math.max(4, radiusMeters));
-  const latRad = (lat * Math.PI) / 180;
-  const degLat = clamped / 111320;
-  const degLng = clamped / (111320 * Math.max(0.2, Math.cos(latRad)));
-  const ring: Array<[number, number]> = [];
-  const steps = 32;
-  for (let i = 0; i <= steps; i++) {
-    const theta = (i / steps) * Math.PI * 2;
-    ring.push([lng + degLng * Math.cos(theta), lat + degLat * Math.sin(theta)]);
-  }
-  return {
-    type: 'FeatureCollection' as const,
-    features: [
-      {
-        type: 'Feature' as const,
-        properties: {},
-        geometry: {
-          type: 'Polygon' as const,
-          coordinates: [ring],
-        },
-      },
-    ],
-  };
+function createHeadingArrowSvg(colorHex: string): string {
+  const gradId = colorHex === '#d83a2f' ? 'kmcConeRed' : 'kmcConeAmber';
+  return `<svg width="92" height="92" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;pointer-events:none;">
+    <defs>
+      <radialGradient id="${gradId}" cx="46" cy="46" r="42" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="${colorHex}" stop-opacity="0.52" />
+        <stop offset="68%" stop-color="${colorHex}" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="${colorHex}" stop-opacity="0" />
+      </radialGradient>
+    </defs>
+    <path d="M46 46 L24 9 A42 42 0 0 1 68 9 Z" fill="url(#${gradId})" />
+    <path d="M46 17 L39.5 29.5 L46 26.8 L52.5 29.5 Z" fill="#f6f2e9" stroke="#161615" stroke-width="1.3" stroke-linejoin="round" />
+  </svg>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -310,7 +303,7 @@ function MapLibre3DStage({
   categoryMap,
   delegatePos,
   delegateSource,
-  delegateAccuracy,
+  userHeadingDeg,
   activeTarget,
   inAppRoute,
   tilt67,
@@ -333,7 +326,7 @@ function MapLibre3DStage({
   categoryMap: Map<string, MapCategory>;
   delegatePos: { lat: number; lng: number };
   delegateSource: string;
-  delegateAccuracy?: number;
+  userHeadingDeg?: number | null;
   activeTarget: MapLocation | null;
   inAppRoute: InAppRouteResult | null;
   tilt67: boolean;
@@ -356,6 +349,7 @@ function MapLibre3DStage({
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<MapLibreMarker[]>([]);
   const avatarMarkerRef = useRef<MapLibreMarker | null>(null);
+  const headingMarkerRef = useRef<MapLibreMarker | null>(null);
   const pickHandlerRef = useRef(onPickCoords);
   pickHandlerRef.current = onPickCoords;
   const onWebGlErrorRef = useRef(onWebGlError);
@@ -403,10 +397,6 @@ function MapLibre3DStage({
               type: 'geojson',
               data: { type: 'FeatureCollection', features: [] },
             },
-            'kmc-accuracy': {
-              type: 'geojson',
-              data: { type: 'FeatureCollection', features: [] },
-            },
           },
           layers: [
             {
@@ -419,18 +409,6 @@ function MapLibre3DStage({
               type: 'fill',
               source: 'kmc-turf',
               paint: { 'fill-color': '#181e19', 'fill-opacity': 0.9 },
-            },
-            {
-              id: 'accuracy-fill',
-              type: 'fill',
-              source: 'kmc-accuracy',
-              paint: { 'fill-color': '#d83a2f', 'fill-opacity': 0.12 },
-            },
-            {
-              id: 'accuracy-stroke',
-              type: 'line',
-              source: 'kmc-accuracy',
-              paint: { 'line-color': '#d83a2f', 'line-width': 1.4, 'line-opacity': 0.48 },
             },
             {
               id: 'roads-casing',
@@ -533,6 +511,8 @@ function MapLibre3DStage({
 
     return () => {
       resizeObs?.disconnect();
+      headingMarkerRef.current?.remove();
+      headingMarkerRef.current = null;
       avatarMarkerRef.current?.remove();
       avatarMarkerRef.current = null;
       markersRef.current.forEach((m) => m.remove());
@@ -623,13 +603,48 @@ function MapLibre3DStage({
     else map.once('load', updateRoute);
   }, [inAppRoute, surveyWaypoints]);
 
-  // Incremental 60fps Update for Live Delegate Avatar Marker & Scaled GPS Accuracy Halo
+  // Incremental 60fps Update for Live Delegate Avatar Marker & Ground-Aligned Turn Arrow
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     const isLiveBody = delegateSource === 'gps_on_campus' || delegateSource === 'simulated_walk';
     const dotColor = isLiveBody ? '#d83a2f' : '#c78b32';
+
+    if (typeof userHeadingDeg === 'number' && Number.isFinite(userHeadingDeg)) {
+      const roundedHeading = Math.round(userHeadingDeg);
+      if (!headingMarkerRef.current) {
+        const coneEl = document.createElement('div');
+        coneEl.setAttribute('data-testid', 'avatar-heading-cone');
+        coneEl.setAttribute('data-heading', String(roundedHeading));
+        coneEl.style.width = '92px';
+        coneEl.style.height = '92px';
+        coneEl.style.pointerEvents = 'none';
+        coneEl.innerHTML = createHeadingArrowSvg(dotColor);
+        headingMarkerRef.current = new MapLibreMarker({
+          element: coneEl,
+          anchor: 'center',
+          rotationAlignment: 'map',
+          pitchAlignment: 'map',
+        })
+          .setLngLat([delegatePos.lng, delegatePos.lat])
+          .setRotation(roundedHeading)
+          .addTo(map);
+      } else {
+        const coneEl = headingMarkerRef.current.getElement();
+        coneEl.setAttribute('data-heading', String(roundedHeading));
+        if (coneEl.dataset.color !== dotColor) {
+          coneEl.dataset.color = dotColor;
+          coneEl.innerHTML = createHeadingArrowSvg(dotColor);
+        }
+        headingMarkerRef.current
+          .setLngLat([delegatePos.lng, delegatePos.lat])
+          .setRotation(roundedHeading);
+      }
+    } else if (headingMarkerRef.current) {
+      headingMarkerRef.current.remove();
+      headingMarkerRef.current = null;
+    }
 
     if (!avatarMarkerRef.current) {
       const avatarEl = document.createElement('div');
@@ -651,21 +666,7 @@ function MapLibre3DStage({
       if (pulse) pulse.style.borderColor = dotColor;
       if (core) core.style.background = dotColor;
     }
-
-    const updateAccuracyHalo = () => {
-      const accSrc = map.getSource('kmc-accuracy') as GeoJSONSource | undefined;
-      if (!accSrc) return;
-      accSrc.setData(
-        buildAccuracyCircleGeoJson(
-          delegatePos.lng,
-          delegatePos.lat,
-          isLiveBody ? delegateAccuracy : undefined
-        )
-      );
-    };
-    if (map.isStyleLoaded()) updateAccuracyHalo();
-    else map.once('load', updateAccuracyHalo);
-  }, [delegatePos.lat, delegatePos.lng, delegateSource, delegateAccuracy]);
+  }, [delegatePos.lat, delegatePos.lng, delegateSource, userHeadingDeg]);
 
   // Sync Campus Beacons, Block IDs & Survey Overlays
   useEffect(() => {
@@ -844,6 +845,7 @@ function ZoomedOutCampusOverview({
   categoryMap,
   delegatePos,
   delegateSource,
+  userHeadingDeg,
   activeTarget,
   inAppRoute,
   pickedCoords,
@@ -863,6 +865,7 @@ function ZoomedOutCampusOverview({
   categoryMap: Map<string, MapCategory>;
   delegatePos: { lat: number; lng: number };
   delegateSource: string;
+  userHeadingDeg?: number | null;
   activeTarget: MapLocation | null;
   inAppRoute: InAppRouteResult | null;
   pickedCoords?: { lat: number; lng: number } | null;
@@ -1243,6 +1246,22 @@ function ZoomedOutCampusOverview({
           pointerEvents: 'none',
         }}
       >
+        {typeof userHeadingDeg === 'number' && Number.isFinite(userHeadingDeg) && (
+          <div
+            data-testid="overview-heading-cone"
+            data-heading={String(Math.round(userHeadingDeg))}
+            style={{
+              position: 'absolute',
+              left: '50%',
+              top: '50%',
+              width: 78,
+              height: 78,
+              transform: `translate(-50%, -50%) rotate(${Math.round(userHeadingDeg)}deg)`,
+              pointerEvents: 'none',
+            }}
+            dangerouslySetInnerHTML={{ __html: createHeadingArrowSvg(avatarColor) }}
+          />
+        )}
         <div
           className="delegate-gps-pulse"
           style={{ width: 46, height: 46, left: '50%', top: '50%', borderColor: avatarColor }}
@@ -1388,6 +1407,8 @@ export function KmcCampusMap({
   const [zoomCommandNonce, setZoomCommandNonce] = useState<number>(0);
   const [recenterNonce, setRecenterNonce] = useState<number>(0);
   const [followUser, setFollowUser] = useState<boolean>(true);
+  const [gpsPromptDismissed, setGpsPromptDismissed] = useState<boolean>(false);
+  const [showPermissionSteps, setShowPermissionSteps] = useState<boolean>(false);
   const [manualHeading, setManualHeading] = useState<number | null>(null);
   const [webglFailed, setWebglFailed] = useState<boolean>(false);
   const [googleSteps, setGoogleSteps] = useState<Array<{ instruction: string; distanceMeters: number }> | null>(null);
@@ -1410,6 +1431,13 @@ export function KmcCampusMap({
     rawGps,
     delegatePosition,
     gpsError,
+    gpsErrorCode,
+    gpsPermissionState,
+    compassPermissionState,
+    allowCoarseFallback,
+    enableCoarseFallback,
+    requestCompassPermission,
+    userHeadingDeg,
     gpsQuality,
     offCampusDistanceKm,
     isArrived,
@@ -1661,9 +1689,13 @@ export function KmcCampusMap({
           >
             <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {rawGps
-                ? `${rawGps.lat.toFixed(5)}, ${rawGps.lng.toFixed(5)} • ±${
-                    typeof rawGps.acc === 'number' ? Math.round(rawGps.acc) : '?'
-                  }m${!isInsideKmcCampus(rawGps.lat, rawGps.lng) ? ' • Off-KMC' : ''}`
+                ? typeof rawGps.acc === 'number' && rawGps.acc > MAX_VALID_CAMPUS_GPS_ACCURACY_M
+                  ? `Approx ±${Math.round(rawGps.acc)}m • Enable Precise GPS`
+                  : `${rawGps.lat.toFixed(5)}, ${rawGps.lng.toFixed(5)} • ±${
+                      typeof rawGps.acc === 'number' ? Math.round(rawGps.acc) : '?'
+                    }m${userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''}${
+                      !isInsideKmcCampus(rawGps.lat, rawGps.lng) ? ' • Off-KMC' : ''
+                    }`
                 : gpsError
                 ? `GPS: ${gpsError}`
                 : 'Acquiring live GPS…'}
@@ -1672,7 +1704,10 @@ export function KmcCampusMap({
               type="button"
               className="btn btn-ghost"
               style={{ padding: '0.14rem 0.34rem', flexShrink: 0 }}
-              onClick={refreshGps}
+              onClick={() => {
+                requestCompassPermission();
+                refreshGps();
+              }}
               aria-label="Refresh Live GPS"
               title="Refresh Live GPS"
               data-testid="studio-refresh-gps-btn"
@@ -1682,11 +1717,88 @@ export function KmcCampusMap({
           </div>
         )}
 
+        {/* Non-Blocking Cross-Browser Permission & Precision Helper with Enable + No Thanks */}
+        {!gpsPromptDismissed &&
+          (gpsPermissionState === 'denied' ||
+            gpsErrorCode === 'PERMISSION_DENIED' ||
+            delegatePosition.source === 'gps_coarse_approximate' ||
+            gpsErrorCode === 'POSITION_UNAVAILABLE' ||
+            gpsErrorCode === 'TIMEOUT' ||
+            compassPermissionState === 'prompt') && (
+          <div
+            data-testid="location-permission-prompt"
+            style={{
+              display: 'grid',
+              gap: '0.32rem',
+              padding: '0.36rem 0.52rem',
+              borderRadius: '4px',
+              background: 'rgba(22, 22, 21, 0.94)',
+              border: '1px solid rgba(216, 58, 47, 0.45)',
+              borderLeft: '3px solid var(--accent-crimson)',
+              fontSize: '0.71rem',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.45rem', flexWrap: 'wrap' }}>
+              <span style={{ flex: '1 1 170px' }}>
+                {gpsPermissionState === 'denied' || gpsErrorCode === 'PERMISSION_DENIED'
+                  ? 'Location blocked — enable Precise Location for live GPS & compass arrow.'
+                  : delegatePosition.source === 'gps_coarse_approximate'
+                  ? `Only Approximate GPS (±${Math.round(delegatePosition.accuracyMeters ?? 2000)}m) active — enable Precise Location.`
+                  : compassPermissionState === 'prompt'
+                  ? 'Tap Enable to unlock live GPS and turn-direction compass arrow.'
+                  : 'Precise GPS unavailable — enable Location permission or use basic map.'}
+              </span>
+              <div style={{ display: 'flex', gap: '0.3rem', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  style={{ padding: '0.18rem 0.5rem', fontSize: '0.68rem' }}
+                  onClick={() => {
+                    requestCompassPermission();
+                    refreshGps();
+                    setFollowUser(true);
+                    setRecenterNonce((n) => n + 1);
+                    if (
+                      gpsPermissionState === 'denied' ||
+                      gpsErrorCode === 'PERMISSION_DENIED' ||
+                      delegatePosition.source === 'gps_coarse_approximate'
+                    ) {
+                      setShowPermissionSteps(true);
+                    }
+                  }}
+                  data-testid="enable-precise-gps-btn"
+                >
+                  Enable
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.18rem 0.48rem', fontSize: '0.68rem' }}
+                  onClick={() => {
+                    setGpsPromptDismissed(true);
+                    setShowPermissionSteps(false);
+                    enableCoarseFallback();
+                  }}
+                  data-testid="dismiss-gps-prompt-btn"
+                >
+                  No thanks
+                </button>
+              </div>
+            </div>
+            {showPermissionSteps && (
+              <div
+                data-testid="permission-steps-hint"
+                style={{ fontSize: '0.66rem', color: 'var(--text-muted)', lineHeight: 1.35 }}
+              >
+                Chrome / Brave: tap the address-bar icon → Permissions → Location → Precise. Safari (iOS): tap AA / Settings → Website Settings → Location → Allow.
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Strict KMC-Only Geofence / GPS Status Chip */}
-        {!pickerMode &&
-          (delegatePosition.source === 'gps_off_campus_preview' ||
-            delegatePosition.source === 'campus_gate_fallback' ||
-            delegatePosition.source === 'gps_on_campus') && (
+        {!pickerMode && (
           <div
             data-testid="geofence-status-banner"
             style={{
@@ -1705,16 +1817,25 @@ export function KmcCampusMap({
             <span>
               {delegatePosition.source === 'gps_off_campus_preview' &&
                 `Outside KMC campus (${offCampusDistanceKm ?? '—'} km away) — Previewing routes from Main Gate`}
+              {delegatePosition.source === 'gps_coarse_approximate' &&
+                `${allowCoarseFallback ? 'Basic Map' : 'Approximate GPS'} (±${Math.round(delegatePosition.accuracyMeters ?? 2000)}m) — ${
+                  allowCoarseFallback ? 'Low-accuracy mode' : 'Enable Precise Location'
+                }`}
               {delegatePosition.source === 'campus_gate_fallback' &&
-                (gpsError
+                (allowCoarseFallback
+                  ? 'Basic Map — Previewing KMC campus from Main Gate'
+                  : gpsError
                   ? `GPS (${gpsError}) — Previewing KMC campus from Main Gate`
-                  : 'GPS unavailable — Previewing KMC campus from Main Gate')}
+                  : 'Acquiring GPS — Previewing KMC campus from Main Gate')}
               {delegatePosition.source === 'gps_on_campus' &&
-                `On KMC Campus • Live GPS ±${Math.round(delegatePosition.accuracyMeters ?? 10)}m`}
+                `On KMC Campus • Live GPS ±${Math.round(delegatePosition.accuracyMeters ?? 10)}m${
+                  userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''
+                }`}
             </span>
             {delegatePosition.source !== 'gps_on_campus' && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
-                {delegatePosition.source === 'gps_off_campus_preview' && (
+                {(delegatePosition.source === 'gps_off_campus_preview' ||
+                  delegatePosition.source === 'gps_coarse_approximate') && (
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -1735,7 +1856,10 @@ export function KmcCampusMap({
                   type="button"
                   className="btn btn-ghost"
                   style={{ padding: '0.1rem 0.42rem', fontSize: '0.68rem' }}
-                  onClick={refreshGps}
+                  onClick={() => {
+                    requestCompassPermission();
+                    refreshGps();
+                  }}
                   data-testid="retry-gps-btn"
                 >
                   Retry GPS
@@ -1799,6 +1923,7 @@ export function KmcCampusMap({
           className={`pogo-rail-btn ${followUser && delegatePosition.source === 'gps_on_campus' ? 'active' : ''}`}
           title={followUser ? 'Following Live GPS (Tap to Recenter)' : 'Recenter & Follow GPS'}
           onClick={() => {
+            requestCompassPermission();
             setFollowUser(true);
             refreshGps();
             setManualHeading(null);
@@ -1887,6 +2012,7 @@ export function KmcCampusMap({
             categoryMap={categoryMap}
             delegatePos={delegatePosition}
             delegateSource={delegatePosition.source}
+            userHeadingDeg={userHeadingDeg}
             activeTarget={activeTarget}
             inAppRoute={inAppRoute}
             pickedCoords={pickedCoords}
@@ -1913,7 +2039,7 @@ export function KmcCampusMap({
                 categoryMap={categoryMap}
                 delegatePos={delegatePosition}
                 delegateSource={delegatePosition.source}
-                delegateAccuracy={delegatePosition.accuracyMeters}
+                userHeadingDeg={userHeadingDeg}
                 activeTarget={activeTarget}
                 inAppRoute={inAppRoute}
                 tilt67={tilt67}

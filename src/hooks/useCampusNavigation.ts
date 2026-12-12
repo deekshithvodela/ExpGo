@@ -1,9 +1,14 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MapLocation } from '../types/domain';
-import { computeInAppCampusRoute } from '../utils/campusRouter';
+import { bearingDegrees, computeInAppCampusRoute } from '../utils/campusRouter';
 
 export type MapViewMode = 'pokemon_nav' | 'zoomed_overview';
 export type GpsQuality = 'good' | 'weak' | 'unknown';
+export type GpsPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
+export type CompassPermissionState = 'granted' | 'prompt' | 'denied' | 'unsupported';
+export type GpsErrorCode = 'PERMISSION_DENIED' | 'POSITION_UNAVAILABLE' | 'TIMEOUT' | 'UNSUPPORTED' | null;
+
+export const MAX_VALID_CAMPUS_GPS_ACCURACY_M = 150;
 
 export interface RawGpsSample {
   lat: number;
@@ -32,14 +37,119 @@ export function isInsideKmcCampus(lat: number, lng: number): boolean {
 export interface DelegatePosition {
   lat: number;
   lng: number;
-  source: 'gps_on_campus' | 'gps_off_campus_preview' | 'campus_gate_fallback' | 'simulated_walk';
+  source:
+    | 'gps_on_campus'
+    | 'gps_off_campus_preview'
+    | 'gps_coarse_approximate'
+    | 'campus_gate_fallback'
+    | 'simulated_walk';
   accuracyMeters?: number;
 }
 
+export function normalizeDegrees(deg: number): number {
+  return ((deg % 360) + 360) % 360;
+}
+
+export function smoothHeadingDegrees(prev: number | null, next: number, alpha = 0.35): number {
+  const target = normalizeDegrees(next);
+  if (prev === null || !Number.isFinite(prev)) return target;
+  const current = normalizeDegrees(prev);
+  const delta = ((target - current + 540) % 360) - 180;
+  return normalizeDegrees(current + delta * alpha);
+}
+
+export function extractCompassHeading(
+  ev: { alpha?: number | null; absolute?: boolean; webkitCompassHeading?: number | null },
+  screenAngle = 0
+): number | null {
+  if (
+    typeof ev.webkitCompassHeading === 'number' &&
+    Number.isFinite(ev.webkitCompassHeading) &&
+    ev.webkitCompassHeading >= 0
+  ) {
+    return normalizeDegrees(ev.webkitCompassHeading);
+  }
+  if (ev.absolute === true && typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)) {
+    return normalizeDegrees(360 - ev.alpha + screenAngle);
+  }
+  return null;
+}
+
+export function formatCardinalHeading(deg: number): string {
+  const norm = Math.round(normalizeDegrees(deg)) % 360;
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  const idx = Math.round(norm / 45) % 8;
+  return `${norm}° ${dirs[idx]}`;
+}
+
+export function classifyGpsPosition(
+  rawGps: RawGpsSample | null,
+  simulatedPos: { lat: number; lng: number } | null,
+  campusAnchor: { lat: number; lng: number },
+  campusGateFallback: { lat: number; lng: number },
+  allowCoarseFallback = false
+): DelegatePosition {
+  if (simulatedPos) {
+    return {
+      lat: simulatedPos.lat,
+      lng: simulatedPos.lng,
+      source: 'simulated_walk',
+    };
+  }
+  if (!rawGps) {
+    return {
+      lat: campusGateFallback.lat,
+      lng: campusGateFallback.lng,
+      source: 'campus_gate_fallback',
+    };
+  }
+
+  const isCoarse =
+    typeof rawGps.acc === 'number' && rawGps.acc > MAX_VALID_CAMPUS_GPS_ACCURACY_M;
+  if (isCoarse) {
+    const distKm = haversineMeters(rawGps, campusAnchor) / 1000;
+    if (!isInsideKmcCampus(rawGps.lat, rawGps.lng) && distKm > 2.5) {
+      return {
+        lat: campusGateFallback.lat,
+        lng: campusGateFallback.lng,
+        source: 'gps_off_campus_preview',
+        accuracyMeters: rawGps.acc,
+      };
+    }
+    return {
+      lat:
+        allowCoarseFallback && isInsideKmcCampus(rawGps.lat, rawGps.lng)
+          ? rawGps.lat
+          : campusGateFallback.lat,
+      lng:
+        allowCoarseFallback && isInsideKmcCampus(rawGps.lat, rawGps.lng)
+          ? rawGps.lng
+          : campusGateFallback.lng,
+      source: 'gps_coarse_approximate',
+      accuracyMeters: rawGps.acc,
+    };
+  }
+
+  if (!isInsideKmcCampus(rawGps.lat, rawGps.lng)) {
+    return {
+      lat: campusGateFallback.lat,
+      lng: campusGateFallback.lng,
+      source: 'gps_off_campus_preview',
+      accuracyMeters: rawGps.acc,
+    };
+  }
+  return {
+    lat: rawGps.lat,
+    lng: rawGps.lng,
+    source: 'gps_on_campus',
+    accuracyMeters: rawGps.acc,
+  };
+}
+
 /**
- * Smooth stationary GPS jitter while ensuring mobile movement is never frozen permanently:
- * - Suppress only brief (<8s) single noisy multi-path spikes when holding a tight ('good' <=25m) lock
- *   or extreme coarse spikes (>120m accuracy jumping >50m within 15s).
+ * Smooth stationary GPS jitter while protecting valid GNSS locks from coarse cell-tower spikes:
+ * - Never allow a coarse (>150m) cell-tower/approximate reading to replace an active GNSS fix (<=120m).
+ * - Suppress only brief (<8s) noisy jumps when holding a tight ('good' <=25m) lock.
  * - Always accept samples that improve accuracy, use standard mobile GNSS (<=65m), or arrive >=8s later.
  */
 export function filterGpsSample(
@@ -52,6 +162,11 @@ export function filterGpsSample(
 
   if (!prev) {
     return { lat: next.lat, lng: next.lng, acc: next.acc, quality, updatedAt };
+  }
+
+  const prevHasUsableGnss = typeof prev.acc !== 'number' || prev.acc <= 120;
+  if (prevHasUsableGnss && typeof next.acc === 'number' && next.acc > MAX_VALID_CAMPUS_GPS_ACCURACY_M) {
+    return prev;
   }
 
   const jumpMeters = haversineMeters(prev, next);
@@ -138,12 +253,64 @@ export function estimateWalkMinutes(meters: number): number {
   return Math.max(1, Math.round(meters / 75));
 }
 
+function mapGeolocationErrorCode(err: GeolocationPositionError): {
+  code: GpsErrorCode;
+  message: string;
+} {
+  if (err.code === 1) {
+    return {
+      code: 'PERMISSION_DENIED',
+      message: 'Location blocked in browser settings',
+    };
+  }
+  if (err.code === 2) {
+    return {
+      code: 'POSITION_UNAVAILABLE',
+      message: 'GPS hardware unavailable on this device/browser',
+    };
+  }
+  if (err.code === 3) {
+    return {
+      code: 'TIMEOUT',
+      message: 'GPS signal timed out',
+    };
+  }
+  return {
+    code: 'POSITION_UNAVAILABLE',
+    message: err.message || 'GPS unavailable',
+  };
+}
+
 export function useCampusNavigation(locations: MapLocation[]) {
   const [viewMode, setViewMode] = useState<MapViewMode>('pokemon_nav');
   const [targetId, setTargetId] = useState<string | null>(null);
   const [rawGps, setRawGps] = useState<RawGpsSample | null>(null);
   const [simulatedPos, setSimulatedPos] = useState<{ lat: number; lng: number } | null>(null);
+  const [simulatedHeadingDeg, setSimulatedHeadingDeg] = useState<number | null>(null);
   const [gpsError, setGpsError] = useState<string | null>(null);
+  const [gpsErrorCode, setGpsErrorCode] = useState<GpsErrorCode>(null);
+  const [gpsPermissionState, setGpsPermissionState] = useState<GpsPermissionState>(() =>
+    typeof navigator !== 'undefined' && navigator.geolocation ? 'prompt' : 'unsupported'
+  );
+  const [allowCoarseFallback, setAllowCoarseFallback] = useState<boolean>(false);
+  const [watchNonce, setWatchNonce] = useState<number>(0);
+
+  const [compassPermissionState, setCompassPermissionState] = useState<CompassPermissionState>(() => {
+    if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') {
+      return 'unsupported';
+    }
+    if ('ondeviceorientationabsolute' in window) {
+      return 'granted';
+    }
+    const devOrd = DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied' | 'prompt'>;
+    };
+    return typeof devOrd.requestPermission === 'function' ? 'prompt' : 'granted';
+  });
+  const [compassHeadingDeg, setCompassHeadingDeg] = useState<number | null>(null);
+  const [courseHeadingDeg, setCourseHeadingDeg] = useState<number | null>(null);
+  const lastCompassAtRef = useRef<number>(0);
+  const prevCourseSampleRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const campusAnchor = useMemo(() => {
     if (locations.length === 0) {
@@ -176,57 +343,185 @@ export function useCampusNavigation(locations: MapLocation[]) {
     };
   }, [locations, campusGateFallback]);
 
+  // Inspect browser geolocation permission cleanly across Chrome, Brave, Firefox, and Safari/WebKit
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsPermissionState('unsupported');
+      setGpsErrorCode('UNSUPPORTED');
+      return;
+    }
+    let active = true;
+    let statusObj: PermissionStatus | null = null;
+    const syncState = () => {
+      if (!active || !statusObj) return;
+      const st = statusObj.state;
+      if (st === 'granted' || st === 'prompt' || st === 'denied') {
+        setGpsPermissionState(st);
+      }
+    };
+    try {
+      if (navigator.permissions?.query) {
+        navigator.permissions
+          .query({ name: 'geolocation' })
+          .then((res) => {
+            if (!active) return;
+            statusObj = res;
+            syncState();
+            res.addEventListener?.('change', syncState);
+          })
+          .catch(() => {
+            // Safari/older WebKit may reject permissions.query; runtime callback handles state
+          });
+      }
+    } catch {
+      // Ignore unsupported Permissions API
+    }
+    return () => {
+      active = false;
+      statusObj?.removeEventListener?.('change', syncState);
+    };
+  }, []);
+
+  // Synchronous iOS Safari 13+ compass permission trigger (must execute directly inside user tap)
+  const requestCompassPermission = useCallback(() => {
+    if (typeof window === 'undefined' || typeof DeviceOrientationEvent === 'undefined') return;
+    if ('ondeviceorientationabsolute' in window) {
+      setCompassPermissionState('granted');
+      return;
+    }
+    const devOrd = DeviceOrientationEvent as unknown as {
+      requestPermission?: () => Promise<'granted' | 'denied' | 'prompt'>;
+    };
+    if (typeof devOrd.requestPermission !== 'function') {
+      setCompassPermissionState('granted');
+      return;
+    }
+    try {
+      void devOrd
+        .requestPermission()
+        .then((res) => {
+          setCompassPermissionState(
+            res === 'granted' ? 'granted' : res === 'denied' ? 'denied' : 'prompt'
+          );
+        })
+        .catch(() => {
+          setCompassPermissionState('denied');
+        });
+    } catch {
+      setCompassPermissionState('denied');
+    }
+  }, []);
+
+  // Listen for live compass turns across Android Chrome/Brave (deviceorientationabsolute) & Safari/iOS (webkitCompassHeading)
+  useEffect(() => {
+    if (typeof window === 'undefined' || compassPermissionState !== 'granted') return;
+
+    const handleOrientation = (rawEvent: Event) => {
+      const ev = rawEvent as DeviceOrientationEvent & { webkitCompassHeading?: number };
+      const screenAngle =
+        typeof window.screen?.orientation?.angle === 'number'
+          ? window.screen.orientation.angle
+          : typeof (window as { orientation?: number }).orientation === 'number'
+          ? Number((window as { orientation?: number }).orientation)
+          : 0;
+      const deg = extractCompassHeading(
+        {
+          alpha: ev.alpha,
+          absolute: ev.absolute || rawEvent.type === 'deviceorientationabsolute',
+          webkitCompassHeading: ev.webkitCompassHeading,
+        },
+        screenAngle
+      );
+      if (deg === null) return;
+      lastCompassAtRef.current = Date.now();
+      setCompassHeadingDeg((prev) => smoothHeadingDegrees(prev, deg, 0.35));
+    };
+
+    window.addEventListener('deviceorientationabsolute', handleOrientation);
+    window.addEventListener('deviceorientation', handleOrientation);
+    return () => {
+      window.removeEventListener('deviceorientationabsolute', handleOrientation);
+      window.removeEventListener('deviceorientation', handleOrientation);
+    };
+  }, [compassPermissionState]);
+
+  const recordGeolocationSample = useCallback((pos: GeolocationPosition) => {
+    setGpsPermissionState('granted');
+    setGpsError(null);
+    setGpsErrorCode(null);
+
+    const nextSample = {
+      lat: pos.coords.latitude,
+      lng: pos.coords.longitude,
+      acc: pos.coords.accuracy,
+      updatedAt: Date.now(),
+    };
+
+    // Derive walking course heading when valid hardware speed heading or displacement >= 3m exists
+    if (
+      typeof pos.coords.heading === 'number' &&
+      Number.isFinite(pos.coords.heading) &&
+      pos.coords.heading >= 0 &&
+      (typeof pos.coords.speed !== 'number' || pos.coords.speed > 0.35)
+    ) {
+      setCourseHeadingDeg((prev) => smoothHeadingDegrees(prev, pos.coords.heading!, 0.45));
+    } else if (
+      typeof nextSample.acc !== 'number' ||
+      nextSample.acc <= MAX_VALID_CAMPUS_GPS_ACCURACY_M
+    ) {
+      const prevPt = prevCourseSampleRef.current;
+      if (prevPt && haversineMeters(prevPt, nextSample) >= 3) {
+        const segBearing = bearingDegrees(prevPt, nextSample);
+        setCourseHeadingDeg((prev) => smoothHeadingDegrees(prev, segBearing, 0.45));
+        prevCourseSampleRef.current = { lat: nextSample.lat, lng: nextSample.lng };
+      } else if (!prevPt) {
+        prevCourseSampleRef.current = { lat: nextSample.lat, lng: nextSample.lng };
+      }
+    }
+
+    setRawGps((prev) => filterGpsSample(prev, nextSample));
+  }, []);
+
   const refreshGps = useCallback(() => {
     setSimulatedPos(null);
+    setSimulatedHeadingDeg(null);
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsPermissionState('unsupported');
+      setGpsErrorCode('UNSUPPORTED');
       setGpsError('Geolocation unavailable in this browser');
       return;
     }
-    const applyPos = (pos: GeolocationPosition) => {
-      setGpsError(null);
-      setRawGps((prev) =>
-        filterGpsSample(prev, {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          acc: pos.coords.accuracy,
-          updatedAt: Date.now(),
-        })
-      );
-    };
+    setWatchNonce((n) => n + 1);
     navigator.geolocation.getCurrentPosition(
-      applyPos,
+      recordGeolocationSample,
       (err) => {
-        // Fallback to cached/network fix if fresh high-accuracy request times out
-        navigator.geolocation.getCurrentPosition(
-          applyPos,
-          (err2) => setGpsError(err2.message || err.message),
-          { enableHighAccuracy: false, timeout: 4000, maximumAge: 30000 }
-        );
+        const mapped = mapGeolocationErrorCode(err);
+        if (mapped.code === 'PERMISSION_DENIED') setGpsPermissionState('denied');
+        setGpsErrorCode(mapped.code);
+        setGpsError(mapped.message);
       },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
     );
-  }, []);
+  }, [recordGeolocationSample]);
+
+  // "No thanks" opt-in to at least least-accurate/network fallback so map stays usable when Precise GPS is blocked
+  const enableCoarseFallback = useCallback(() => {
+    setAllowCoarseFallback(true);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) return;
+    navigator.geolocation.getCurrentPosition(
+      recordGeolocationSample,
+      () => {
+        // Gate preview fallback remains active cleanly
+      },
+      { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+    );
+  }, [recordGeolocationSample]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
     let cancelled = false;
     let watchId: number | null = null;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let useHighAccuracy = true;
-
-    const applyPos = (pos: GeolocationPosition) => {
-      if (cancelled) return;
-      useHighAccuracy = true;
-      setGpsError(null);
-      setRawGps((prev) =>
-        filterGpsSample(prev, {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          acc: pos.coords.accuracy,
-          updatedAt: Date.now(),
-        })
-      );
-    };
 
     const startWatcher = () => {
       if (cancelled || !navigator.geolocation) return;
@@ -234,36 +529,33 @@ export function useCampusNavigation(locations: MapLocation[]) {
         navigator.geolocation.clearWatch(watchId);
         watchId = null;
       }
+      // Strictly demand high-accuracy GNSS here so ±2000m cell towers never poison live campus lock
       watchId = navigator.geolocation.watchPosition(
-        applyPos,
+        (pos) => {
+          if (!cancelled) recordGeolocationSample(pos);
+        },
         (err) => {
           if (cancelled) return;
-          setGpsError(err.message || 'GPS timeout');
-          // Auto-recover from transient TIMEOUT errors instead of stalling live tracking
+          const mapped = mapGeolocationErrorCode(err);
+          if (mapped.code === 'PERMISSION_DENIED') setGpsPermissionState('denied');
+          setGpsErrorCode(mapped.code);
+          setGpsError(mapped.message);
+          // Auto-recover from transient TIMEOUT errors while keeping high accuracy intact
           if (err.code === 3 && !retryTimer) {
-            useHighAccuracy = false;
             retryTimer = setTimeout(() => {
               retryTimer = null;
               startWatcher();
-            }, 2500);
+            }, 3000);
           }
         },
         {
-          enableHighAccuracy: useHighAccuracy,
-          timeout: useHighAccuracy ? 15000 : 10000,
-          maximumAge: useHighAccuracy ? 2000 : 15000,
+          enableHighAccuracy: true,
+          timeout: 20000,
+          maximumAge: 2000,
         }
       );
     };
 
-    // Fast initial warm-up before high-accuracy GNSS finishes cold lock
-    navigator.geolocation.getCurrentPosition(
-      applyPos,
-      () => {
-        // Watcher handles ongoing fixes and error surfacing
-      },
-      { enableHighAccuracy: false, timeout: 4000, maximumAge: 15000 }
-    );
     startWatcher();
 
     return () => {
@@ -271,38 +563,19 @@ export function useCampusNavigation(locations: MapLocation[]) {
       if (retryTimer) clearTimeout(retryTimer);
       if (watchId !== null) navigator.geolocation.clearWatch(watchId);
     };
-  }, []);
+  }, [watchNonce, recordGeolocationSample]);
 
-  const delegatePosition: DelegatePosition = useMemo(() => {
-    if (simulatedPos) {
-      return {
-        lat: simulatedPos.lat,
-        lng: simulatedPos.lng,
-        source: 'simulated_walk',
-      };
-    }
-    if (!rawGps) {
-      return {
-        lat: campusGateFallback.lat,
-        lng: campusGateFallback.lng,
-        source: 'campus_gate_fallback',
-      };
-    }
-    if (!isInsideKmcCampus(rawGps.lat, rawGps.lng)) {
-      return {
-        lat: campusGateFallback.lat,
-        lng: campusGateFallback.lng,
-        source: 'gps_off_campus_preview',
-        accuracyMeters: rawGps.acc,
-      };
-    }
-    return {
-      lat: rawGps.lat,
-      lng: rawGps.lng,
-      source: 'gps_on_campus',
-      accuracyMeters: rawGps.acc,
-    };
-  }, [simulatedPos, rawGps, campusGateFallback]);
+  const delegatePosition: DelegatePosition = useMemo(
+    () =>
+      classifyGpsPosition(
+        rawGps,
+        simulatedPos,
+        campusAnchor,
+        campusGateFallback,
+        allowCoarseFallback
+      ),
+    [rawGps, simulatedPos, campusAnchor, campusGateFallback, allowCoarseFallback]
+  );
 
   const offCampusDistanceKm = useMemo(() => {
     if (!rawGps || isInsideKmcCampus(rawGps.lat, rawGps.lng)) return null;
@@ -337,6 +610,7 @@ export function useCampusNavigation(locations: MapLocation[]) {
     if (!inAppRoute || inAppRoute.path.length < 2) return;
     const nextNode = inAppRoute.path[1];
     const curr = inAppRoute.path[0];
+    setSimulatedHeadingDeg(Math.round(bearingDegrees(curr, nextNode)));
     const dist = haversineMeters(curr, nextNode);
     if (dist <= 28) {
       setSimulatedPos({ lat: nextNode.lat, lng: nextNode.lng });
@@ -359,6 +633,19 @@ export function useCampusNavigation(locations: MapLocation[]) {
     [bounds]
   );
 
+  const userHeadingDeg = useMemo(() => {
+    if (simulatedPos && simulatedHeadingDeg !== null) {
+      return Math.round(normalizeDegrees(simulatedHeadingDeg));
+    }
+    if (compassHeadingDeg !== null) {
+      return Math.round(normalizeDegrees(compassHeadingDeg));
+    }
+    if (courseHeadingDeg !== null) {
+      return Math.round(normalizeDegrees(courseHeadingDeg));
+    }
+    return null;
+  }, [simulatedPos, simulatedHeadingDeg, compassHeadingDeg, courseHeadingDeg]);
+
   const gpsQuality: GpsQuality = simulatedPos ? 'good' : rawGps?.quality ?? 'unknown';
   const isArrived = Boolean(activeTarget && navMetrics && navMetrics.meters <= 15);
 
@@ -370,6 +657,13 @@ export function useCampusNavigation(locations: MapLocation[]) {
     rawGps,
     delegatePosition,
     gpsError,
+    gpsErrorCode,
+    gpsPermissionState,
+    compassPermissionState,
+    allowCoarseFallback,
+    enableCoarseFallback,
+    requestCompassPermission,
+    userHeadingDeg,
     gpsQuality,
     offCampusDistanceKm,
     isArrived,
