@@ -40,12 +40,23 @@ describe('GPS Noise Filter & Drift Smoothing', () => {
     expect(s2.lng).toBe(s1.lng);
   });
 
-  it('flags weak GPS (>25m) and rejects coarse jumps >12m from a stable lock', () => {
-    const stable = filterGpsSample(null, { lat: 18.00052, lng: 79.59064, acc: 7 });
-    const noisyJump = filterGpsSample(stable, { lat: 18.00095, lng: 79.5912, acc: 42 });
-    expect(noisyJump.quality).toBe('weak');
-    expect(noisyJump.lat).toBe(stable.lat);
-    expect(noisyJump.lng).toBe(stable.lng);
+  it('suppresses brief (<8s) coarse spikes >25m from a tight lock without freezing real movement', () => {
+    const stable = filterGpsSample(null, { lat: 18.00052, lng: 79.59064, acc: 7, updatedAt: 1000 });
+    const transientSpike = filterGpsSample(stable, { lat: 18.00095, lng: 79.5912, acc: 42, updatedAt: 2500 });
+    expect(transientSpike.quality).toBe('weak');
+    expect(transientSpike.lat).toBe(stable.lat);
+    expect(transientSpike.lng).toBe(stable.lng);
+
+    // Genuine walk >=8s later with normal mobile 38m GNSS accuracy MUST update position instead of freezing forever
+    const walkedLater = filterGpsSample(transientSpike, { lat: 18.00145, lng: 79.59125, acc: 38, updatedAt: 11000 });
+    expect(walkedLater.lat).toBeCloseTo(18.00145, 5);
+    expect(walkedLater.lng).toBeCloseTo(79.59125, 5);
+
+    // Initial coarse lock must immediately yield when a sharper fix arrives anywhere on campus
+    const initialCoarse = filterGpsSample(null, { lat: 17.99876, lng: 79.58955, acc: 48, updatedAt: 1000 });
+    const sharperFix = filterGpsSample(initialCoarse, { lat: 18.00095, lng: 79.59088, acc: 26, updatedAt: 3000 });
+    expect(sharperFix.lat).toBeCloseTo(18.00095, 5);
+    expect(sharperFix.lng).toBeCloseTo(79.59088, 5);
   });
 
   it('accepts genuine walking displacement >= 3m with accurate GPS and stamps updatedAt', () => {
@@ -56,9 +67,10 @@ describe('GPS Noise Filter & Drift Smoothing', () => {
     expect(typeof walked.updatedAt).toBe('number');
   });
 
-  it('enforces strict KMC campus geofence boundaries', () => {
+  it('enforces strict KMC campus geofence boundaries including full southern OSM road perimeter', () => {
     expect(isInsideKmcCampus(18.00095, 79.59088)).toBe(true);
     expect(isInsideKmcCampus(17.99876, 79.58955)).toBe(true);
+    expect(isInsideKmcCampus(17.9967, 79.5895)).toBe(true);
     expect(isInsideKmcCampus(17.985, 79.590)).toBe(false);
     expect(isInsideKmcCampus(17.385, 78.4867)).toBe(false);
   });

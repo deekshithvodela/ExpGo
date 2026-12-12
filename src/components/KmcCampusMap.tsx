@@ -10,7 +10,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 
 setWorkerUrl(maplibreWorkerUrl);
 import { APIProvider, Map as GoogleMap, Marker, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Footprints, Layers, MapPin, Minus, Navigation2, Plus, Rotate3d, X } from 'lucide-react';
+import { Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Footprints, Layers, MapPin, Minus, Navigation2, Plus, RefreshCw, Rotate3d, X } from 'lucide-react';
 import type { MapCategory, MapLocation } from '../types/domain';
 import { formatDistance, isInsideKmcCampus, useCampusNavigation, type RawGpsSample } from '../hooks/useCampusNavigation';
 import type { InAppRouteResult } from '../utils/campusRouter';
@@ -53,6 +53,35 @@ interface KmcCampusMapProps {
 }
 
 const KMC_QUERY = 'Kakatiya Medical College, Warangal, Telangana, India';
+
+function buildAccuracyCircleGeoJson(lng: number, lat: number, radiusMeters?: number) {
+  if (!radiusMeters || !Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+    return { type: 'FeatureCollection' as const, features: [] };
+  }
+  const clamped = Math.min(180, Math.max(4, radiusMeters));
+  const latRad = (lat * Math.PI) / 180;
+  const degLat = clamped / 111320;
+  const degLng = clamped / (111320 * Math.max(0.2, Math.cos(latRad)));
+  const ring: Array<[number, number]> = [];
+  const steps = 32;
+  for (let i = 0; i <= steps; i++) {
+    const theta = (i / steps) * Math.PI * 2;
+    ring.push([lng + degLng * Math.cos(theta), lat + degLat * Math.sin(theta)]);
+  }
+  return {
+    type: 'FeatureCollection' as const,
+    features: [
+      {
+        type: 'Feature' as const,
+        properties: {},
+        geometry: {
+          type: 'Polygon' as const,
+          coordinates: [ring],
+        },
+      },
+    ],
+  };
+}
 
 // ---------------------------------------------------------------------------
 // 1. Live Google Maps Vector 3D Stage (with in-app DirectionsService routing)
@@ -148,9 +177,27 @@ function GoogleRouteController({
   return null;
 }
 
+function GoogleCameraSync({
+  targetCenter,
+  followTrigger,
+  shouldPan,
+}: {
+  targetCenter: { lat: number; lng: number };
+  followTrigger: number;
+  shouldPan: boolean;
+}) {
+  const map = useMap() as unknown as { panTo?: (p: { lat: number; lng: number }) => void } | null;
+  useEffect(() => {
+    if (!map?.panTo || (!shouldPan && followTrigger === 0)) return;
+    map.panTo(targetCenter);
+  }, [map, targetCenter.lat, targetCenter.lng, followTrigger, shouldPan]);
+  return null;
+}
+
 function GoogleVectorNavStage({
   locations,
   delegatePos,
+  delegateSource,
   activeTarget,
   inAppRoute,
   tilt67,
@@ -163,9 +210,12 @@ function GoogleVectorNavStage({
   onStepsResolved,
   campusAnchor,
   mapId,
+  followUser,
+  recenterNonce,
 }: {
   locations: MapLocation[];
   delegatePos: { lat: number; lng: number };
+  delegateSource: string;
   activeTarget: MapLocation | null;
   inAppRoute: InAppRouteResult | null;
   tilt67: boolean;
@@ -178,6 +228,8 @@ function GoogleVectorNavStage({
   onStepsResolved: (steps: Array<{ instruction: string; distanceMeters: number }>) => void;
   campusAnchor: { lat: number; lng: number };
   mapId?: string;
+  followUser: boolean;
+  recenterNonce: number;
 }) {
   const geocodingLib = useMapsLibrary('geocoding');
   const [center, setCenter] = useState<{ lat: number; lng: number }>(delegatePos || campusAnchor);
@@ -187,7 +239,7 @@ function GoogleVectorNavStage({
       setCenter(pickedCoords);
       return;
     }
-    if (locations.length > 0) {
+    if (delegateSource === 'gps_on_campus' || locations.length > 0) {
       setCenter(delegatePos);
       return;
     }
@@ -205,7 +257,7 @@ function GoogleVectorNavStage({
         }
       }
     );
-  }, [geocodingLib, locations.length, pickedCoords, delegatePos]);
+  }, [geocodingLib, locations.length, pickedCoords, delegatePos, delegateSource]);
 
   return (
     <GoogleMap
@@ -225,6 +277,11 @@ function GoogleVectorNavStage({
         }
       }}
     >
+      <GoogleCameraSync
+        targetCenter={delegatePos}
+        followTrigger={recenterNonce}
+        shouldPan={followUser && delegateSource === 'gps_on_campus'}
+      />
       <Marker position={delegatePos} title="Your Position" />
       {pickerMode && pickedCoords && <Marker position={pickedCoords} title="Selected Point" />}
       {locations.map((loc) => (
@@ -253,6 +310,7 @@ function MapLibre3DStage({
   categoryMap,
   delegatePos,
   delegateSource,
+  delegateAccuracy,
   activeTarget,
   inAppRoute,
   tilt67,
@@ -260,6 +318,8 @@ function MapLibre3DStage({
   zoomLevel,
   zoomCommandNonce,
   recenterNonce,
+  followUser,
+  onUserPanMap,
   pickerMode = false,
   pickedCoords = null,
   onPickCoords,
@@ -273,6 +333,7 @@ function MapLibre3DStage({
   categoryMap: Map<string, MapCategory>;
   delegatePos: { lat: number; lng: number };
   delegateSource: string;
+  delegateAccuracy?: number;
   activeTarget: MapLocation | null;
   inAppRoute: InAppRouteResult | null;
   tilt67: boolean;
@@ -280,6 +341,8 @@ function MapLibre3DStage({
   zoomLevel: number;
   zoomCommandNonce: number;
   recenterNonce: number;
+  followUser: boolean;
+  onUserPanMap?: () => void;
   pickerMode?: boolean;
   pickedCoords?: { lat: number; lng: number } | null;
   onPickCoords?: (lat: number, lng: number) => void;
@@ -292,12 +355,15 @@ function MapLibre3DStage({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<MapLibreMarker[]>([]);
+  const avatarMarkerRef = useRef<MapLibreMarker | null>(null);
   const pickHandlerRef = useRef(onPickCoords);
   pickHandlerRef.current = onPickCoords;
   const onWebGlErrorRef = useRef(onWebGlError);
   onWebGlErrorRef.current = onWebGlError;
   const onSelectLocationRef = useRef(onSelectLocation);
   onSelectLocationRef.current = onSelectLocation;
+  const onUserPanMapRef = useRef(onUserPanMap);
+  onUserPanMapRef.current = onUserPanMap;
   const pickerModeRef = useRef(pickerMode);
   pickerModeRef.current = pickerMode;
   const lastRecenterNonceRef = useRef(recenterNonce);
@@ -337,6 +403,10 @@ function MapLibre3DStage({
               type: 'geojson',
               data: { type: 'FeatureCollection', features: [] },
             },
+            'kmc-accuracy': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
           },
           layers: [
             {
@@ -349,6 +419,18 @@ function MapLibre3DStage({
               type: 'fill',
               source: 'kmc-turf',
               paint: { 'fill-color': '#181e19', 'fill-opacity': 0.9 },
+            },
+            {
+              id: 'accuracy-fill',
+              type: 'fill',
+              source: 'kmc-accuracy',
+              paint: { 'fill-color': '#d83a2f', 'fill-opacity': 0.12 },
+            },
+            {
+              id: 'accuracy-stroke',
+              type: 'line',
+              source: 'kmc-accuracy',
+              paint: { 'line-color': '#d83a2f', 'line-width': 1.4, 'line-opacity': 0.48 },
             },
             {
               id: 'roads-casing',
@@ -431,6 +513,10 @@ function MapLibre3DStage({
       }
     });
 
+    map.on('dragstart', () => {
+      onUserPanMapRef.current?.();
+    });
+
     map.on('error', () => {
       // Ignore non-fatal tile/source warnings
     });
@@ -447,6 +533,8 @@ function MapLibre3DStage({
 
     return () => {
       resizeObs?.disconnect();
+      avatarMarkerRef.current?.remove();
+      avatarMarkerRef.current = null;
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
       map.remove();
@@ -468,20 +556,21 @@ function MapLibre3DStage({
     });
   }, [tilt67, headingDeg, zoomLevel, zoomCommandNonce]);
 
-  // Recenter ONLY when user clicks Recenter GPS or picks a new navigation target
+  // Recenter when Recenter is tapped, target changes, first live lock arrives, or Follow-Me moves with live GPS
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const targetChanged = (activeTarget?.id ?? null) !== lastTargetIdRef.current;
     const recenterTriggered = recenterNonce !== lastRecenterNonceRef.current;
-    if (!targetChanged && !recenterTriggered) return;
+    const movedWhileFollowing = followUser && delegateSource === 'gps_on_campus';
+    if (!targetChanged && !recenterTriggered && !movedWhileFollowing) return;
     lastTargetIdRef.current = activeTarget?.id ?? null;
     lastRecenterNonceRef.current = recenterNonce;
     map.easeTo({
       center: [delegatePos.lng, delegatePos.lat],
-      duration: 420,
+      duration: targetChanged || recenterTriggered ? 420 : 280,
     });
-  }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng]);
+  }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, followUser]);
 
   // Sync In-App Walking Route & Survey Walk Polyline
   useEffect(() => {
@@ -534,30 +623,57 @@ function MapLibre3DStage({
     else map.once('load', updateRoute);
   }, [inAppRoute, surveyWaypoints]);
 
-  // Sync Delegate Avatar + Beacons + Survey Overlays
+  // Incremental 60fps Update for Live Delegate Avatar Marker & Scaled GPS Accuracy Halo
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const isLiveBody = delegateSource === 'gps_on_campus' || delegateSource === 'simulated_walk';
+    const dotColor = isLiveBody ? '#d83a2f' : '#c78b32';
+
+    if (!avatarMarkerRef.current) {
+      const avatarEl = document.createElement('div');
+      avatarEl.style.width = '46px';
+      avatarEl.style.height = '46px';
+      avatarEl.style.pointerEvents = 'none';
+      avatarEl.innerHTML = `
+        <div class="delegate-gps-pulse" style="width:46px;height:46px;left:50%;top:50%;border-color:${dotColor};"></div>
+        <div data-testid="delegate-avatar-core" style="position:absolute;left:50%;top:50%;width:16px;height:16px;border-radius:50%;background:${dotColor};border:3px solid #d3ccbb;box-shadow:0 0 12px rgba(216,58,47,0.9);transform:translate(-50%,-50%);"></div>
+      `;
+      avatarMarkerRef.current = new MapLibreMarker({ element: avatarEl, anchor: 'center' })
+        .setLngLat([delegatePos.lng, delegatePos.lat])
+        .addTo(map);
+    } else {
+      avatarMarkerRef.current.setLngLat([delegatePos.lng, delegatePos.lat]);
+      const el = avatarMarkerRef.current.getElement();
+      const pulse = el.querySelector('.delegate-gps-pulse') as HTMLElement | null;
+      const core = el.querySelector('[data-testid="delegate-avatar-core"]') as HTMLElement | null;
+      if (pulse) pulse.style.borderColor = dotColor;
+      if (core) core.style.background = dotColor;
+    }
+
+    const updateAccuracyHalo = () => {
+      const accSrc = map.getSource('kmc-accuracy') as GeoJSONSource | undefined;
+      if (!accSrc) return;
+      accSrc.setData(
+        buildAccuracyCircleGeoJson(
+          delegatePos.lng,
+          delegatePos.lat,
+          isLiveBody ? delegateAccuracy : undefined
+        )
+      );
+    };
+    if (map.isStyleLoaded()) updateAccuracyHalo();
+    else map.once('load', updateAccuracyHalo);
+  }, [delegatePos.lat, delegatePos.lng, delegateSource, delegateAccuracy]);
+
+  // Sync Campus Beacons, Block IDs & Survey Overlays
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
-
-    // Centered Delegate Avatar Marker (preserve MapLibre absolute marker box so pulse and dot never drift apart)
-    const isLiveBody = delegateSource === 'gps_on_campus' || delegateSource === 'simulated_walk';
-    const dotColor = isLiveBody ? '#d83a2f' : '#c78b32';
-    const avatarEl = document.createElement('div');
-    avatarEl.style.width = '46px';
-    avatarEl.style.height = '46px';
-    avatarEl.style.pointerEvents = 'none';
-    avatarEl.innerHTML = `
-      <div class="delegate-gps-pulse" style="width:46px;height:46px;left:50%;top:50%;border-color:${dotColor};"></div>
-      <div data-testid="delegate-avatar-core" style="position:absolute;left:50%;top:50%;width:16px;height:16px;border-radius:50%;background:${dotColor};border:3px solid #d3ccbb;box-shadow:0 0 12px rgba(216,58,47,0.9);transform:translate(-50%,-50%);"></div>
-    `;
-    markersRef.current.push(
-      new MapLibreMarker({ element: avatarEl, anchor: 'center' })
-        .setLngLat([delegatePos.lng, delegatePos.lat])
-        .addTo(map)
-    );
 
     if (pickerMode && pickedCoords) {
       const pickEl = document.createElement('div');
@@ -704,9 +820,6 @@ function MapLibre3DStage({
   }, [
     locations,
     categoryMap,
-    delegatePos.lat,
-    delegatePos.lng,
-    delegateSource,
     activeTarget?.id,
     pickerMode,
     pickedCoords,
@@ -1116,6 +1229,9 @@ function ZoomedOutCampusOverview({
       })}
 
       <div
+        data-testid="overview-delegate-dot"
+        data-lat={delegatePos.lat.toFixed(6)}
+        data-lng={delegatePos.lng.toFixed(6)}
         style={{
           position: 'absolute',
           left: `${me.xPct}%`,
@@ -1271,9 +1387,11 @@ export function KmcCampusMap({
   const [zoomLevel, setZoomLevel] = useState<number>(pickerMode ? 17.5 : 18.8);
   const [zoomCommandNonce, setZoomCommandNonce] = useState<number>(0);
   const [recenterNonce, setRecenterNonce] = useState<number>(0);
+  const [followUser, setFollowUser] = useState<boolean>(true);
   const [manualHeading, setManualHeading] = useState<number | null>(null);
   const [webglFailed, setWebglFailed] = useState<boolean>(false);
   const [googleSteps, setGoogleSteps] = useState<Array<{ instruction: string; distanceMeters: number }> | null>(null);
+  const hasAutoCenteredRef = useRef<boolean>(false);
 
   const categoryMap = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories]);
 
@@ -1291,6 +1409,7 @@ export function KmcCampusMap({
     setTargetId,
     rawGps,
     delegatePosition,
+    gpsError,
     gpsQuality,
     offCampusDistanceKm,
     isArrived,
@@ -1309,6 +1428,13 @@ export function KmcCampusMap({
       onLiveGpsFix?.(rawGps);
     }
   }, [rawGps, onLiveGpsFix]);
+
+  useEffect(() => {
+    if (delegatePosition.source === 'gps_on_campus' && !hasAutoCenteredRef.current) {
+      hasAutoCenteredRef.current = true;
+      setRecenterNonce((n) => n + 1);
+    }
+  }, [delegatePosition.source]);
 
   useEffect(() => {
     if (pickerMode && !allow3DPicker) {
@@ -1513,6 +1639,49 @@ export function KmcCampusMap({
           </div>
         )}
 
+        {pickerMode && (
+          <div
+            data-testid="studio-gps-telemetry"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.4rem',
+              padding: '0.2rem 0.45rem',
+              borderRadius: '4px',
+              background: 'rgba(22, 22, 21, 0.9)',
+              border: `1px solid ${
+                delegatePosition.source === 'gps_on_campus'
+                  ? 'rgba(63, 145, 100, 0.45)'
+                  : 'rgba(199, 139, 50, 0.5)'
+              }`,
+              fontSize: '0.68rem',
+              color: 'var(--text-secondary)',
+            }}
+          >
+            <span className="mono" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {rawGps
+                ? `${rawGps.lat.toFixed(5)}, ${rawGps.lng.toFixed(5)} • ±${
+                    typeof rawGps.acc === 'number' ? Math.round(rawGps.acc) : '?'
+                  }m${!isInsideKmcCampus(rawGps.lat, rawGps.lng) ? ' • Off-KMC' : ''}`
+                : gpsError
+                ? `GPS: ${gpsError}`
+                : 'Acquiring live GPS…'}
+            </span>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '0.14rem 0.34rem', flexShrink: 0 }}
+              onClick={refreshGps}
+              aria-label="Refresh Live GPS"
+              title="Refresh Live GPS"
+              data-testid="studio-refresh-gps-btn"
+            >
+              <RefreshCw size={12} />
+            </button>
+          </div>
+        )}
+
         {/* Strict KMC-Only Geofence / GPS Status Chip */}
         {!pickerMode &&
           (delegatePosition.source === 'gps_off_campus_preview' ||
@@ -1537,7 +1706,9 @@ export function KmcCampusMap({
               {delegatePosition.source === 'gps_off_campus_preview' &&
                 `Outside KMC campus (${offCampusDistanceKm ?? '—'} km away) — Previewing routes from Main Gate`}
               {delegatePosition.source === 'campus_gate_fallback' &&
-                'GPS unavailable — Previewing KMC campus from Main Gate'}
+                (gpsError
+                  ? `GPS (${gpsError}) — Previewing KMC campus from Main Gate`
+                  : 'GPS unavailable — Previewing KMC campus from Main Gate')}
               {delegatePosition.source === 'gps_on_campus' &&
                 `On KMC Campus • Live GPS ±${Math.round(delegatePosition.accuracyMeters ?? 10)}m`}
             </span>
@@ -1625,9 +1796,10 @@ export function KmcCampusMap({
       <div className={`pogo-hud-rail ${hasBottomSheet ? 'sheet-open' : ''}`}>
         <button
           type="button"
-          className="pogo-rail-btn"
-          title="Recenter GPS"
+          className={`pogo-rail-btn ${followUser && delegatePosition.source === 'gps_on_campus' ? 'active' : ''}`}
+          title={followUser ? 'Following Live GPS (Tap to Recenter)' : 'Recenter & Follow GPS'}
           onClick={() => {
+            setFollowUser(true);
             refreshGps();
             setManualHeading(null);
             setRecenterNonce((n) => n + 1);
@@ -1690,6 +1862,7 @@ export function KmcCampusMap({
             <GoogleVectorNavStage
               locations={filteredLocations}
               delegatePos={delegatePosition}
+              delegateSource={delegatePosition.source}
               activeTarget={activeTarget}
               inAppRoute={inAppRoute}
               tilt67={flatPicker ? false : tilt67}
@@ -1702,6 +1875,8 @@ export function KmcCampusMap({
               onStepsResolved={setGoogleSteps}
               campusAnchor={campusAnchor}
               mapId={googleMapId}
+              followUser={followUser}
+              recenterNonce={recenterNonce}
             />
           </APIProvider>
         );
@@ -1738,6 +1913,7 @@ export function KmcCampusMap({
                 categoryMap={categoryMap}
                 delegatePos={delegatePosition}
                 delegateSource={delegatePosition.source}
+                delegateAccuracy={delegatePosition.accuracyMeters}
                 activeTarget={activeTarget}
                 inAppRoute={inAppRoute}
                 tilt67={tilt67}
@@ -1745,6 +1921,8 @@ export function KmcCampusMap({
                 zoomLevel={zoomLevel}
                 zoomCommandNonce={zoomCommandNonce}
                 recenterNonce={recenterNonce}
+                followUser={followUser}
+                onUserPanMap={() => setFollowUser(false)}
                 pickerMode={pickerMode}
                 pickedCoords={pickedCoords}
                 onPickCoords={onPickCoords}

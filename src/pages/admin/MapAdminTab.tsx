@@ -139,7 +139,7 @@ function requestPosition(options: PositionOptions): Promise<GpsFixSample> {
 
 async function acquireGpsWithFallback(recentFix?: GpsFixSample | null): Promise<GpsFixSample> {
   const now = Date.now();
-  if (recentFix && now - recentFix.updatedAt <= 15000) {
+  if (recentFix && now - recentFix.updatedAt <= 12000 && recentFix.accuracy <= 65) {
     return { ...recentFix, source: 'warm_cache' };
   }
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -149,10 +149,10 @@ async function acquireGpsWithFallback(recentFix?: GpsFixSample | null): Promise<
     throw new Error('Browser Geolocation API is unavailable.');
   }
   try {
-    return await requestPosition({ enableHighAccuracy: true, timeout: 3500, maximumAge: 15000 });
+    return await requestPosition({ enableHighAccuracy: true, timeout: 3500, maximumAge: 5000 });
   } catch {
     try {
-      return await requestPosition({ enableHighAccuracy: false, timeout: 2500, maximumAge: 60000 });
+      return await requestPosition({ enableHighAccuracy: false, timeout: 2500, maximumAge: 30000 });
     } catch (err2) {
       if (recentFix && Date.now() - recentFix.updatedAt <= 120000) {
         return { ...recentFix, source: 'stale_cache' };
@@ -208,18 +208,42 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
   const [clickDropSurveyPin, setClickDropSurveyPin] = useState(false);
   const [surveyTag, setSurveyTag] = useState<SurveyTag>('');
   const [surveyLabel, setSurveyLabel] = useState('');
-  const watchIdRef = useRef<number | null>(null);
+  const recordingWalkRef = useRef(false);
+  recordingWalkRef.current = recordingWalk;
   const lastGpsFixRef = useRef<GpsFixSample | null>(null);
   const lastPinDropRef = useRef<{ lat: number; lng: number; at: number } | null>(null);
   const surveyHydratedRef = useRef(false);
 
   const handleLiveGpsFix = useCallback((fix: RawGpsSample) => {
-    lastGpsFixRef.current = {
+    const acc = typeof fix.acc === 'number' ? Math.round(fix.acc) : 15;
+    const sampleFix: GpsFixSample = {
       lat: fix.lat,
       lng: fix.lng,
-      accuracy: typeof fix.acc === 'number' ? fix.acc : 15,
+      accuracy: acc,
       updatedAt: fix.updatedAt ?? Date.now(),
     };
+    lastGpsFixRef.current = sampleFix;
+
+    if (recordingWalkRef.current) {
+      setGpsAccNote(
+        acc > 30
+          ? `Weak GPS ±${acc} m — tap map if pinpoint accuracy needed`
+          : `Live GPS ±${acc} m`
+      );
+      if (acc <= 60) {
+        const waypoint: RecordedBreadcrumb = {
+          lat: Number(fix.lat.toFixed(7)),
+          lng: Number(fix.lng.toFixed(7)),
+          accuracyMeters: acc,
+          recordedAt: new Date().toISOString(),
+        };
+        setBreadcrumbs((prev) => {
+          const last = prev[prev.length - 1];
+          if (last && haversineMeters(last, waypoint) < 5) return prev;
+          return [...prev, waypoint];
+        });
+      }
+    }
   }, []);
 
   useEffect(() => {
@@ -260,14 +284,6 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
       updatedAt: new Date().toISOString(),
     });
   }, [trailName, breadcrumbs, surveyPins]);
-
-  useEffect(() => {
-    return () => {
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-      }
-    };
-  }, []);
 
   const loadData = useCallback(async () => {
     const supabase = getSupabaseClient();
@@ -320,50 +336,32 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
 
   const toggleWalkRecording = () => {
     if (recordingWalk) {
-      if (watchIdRef.current !== null && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-      }
-      watchIdRef.current = null;
+      recordingWalkRef.current = false;
       setRecordingWalk(false);
       setMsg(`Walk recording stopped (${breadcrumbs.length} points saved in IndexedDB).`);
       return;
     }
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    if ((typeof navigator === 'undefined' || !navigator.geolocation) && !lastGpsFixRef.current) {
       setMsg('Geolocation unavailable here — tap directly on the map inside Walk Mode to mark spots.');
       return;
     }
+    recordingWalkRef.current = true;
     setRecordingWalk(true);
+    const seed = lastGpsFixRef.current;
+    if (seed && seed.accuracy <= 60) {
+      const initialWp: RecordedBreadcrumb = {
+        lat: Number(seed.lat.toFixed(7)),
+        lng: Number(seed.lng.toFixed(7)),
+        accuracyMeters: Math.round(seed.accuracy),
+        recordedAt: new Date().toISOString(),
+      };
+      setBreadcrumbs((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && haversineMeters(last, initialWp) < 5) return prev;
+        return [...prev, initialWp];
+      });
+    }
     setMsg('Walk recording active — auto-saving waypoints (accepting outdoor fixes <= 60m, >= 5m apart).');
-    watchIdRef.current = navigator.geolocation.watchPosition(
-      (pos) => {
-        const acc = Math.round(pos.coords.accuracy);
-        const sample: RecordedBreadcrumb = {
-          lat: Number(pos.coords.latitude.toFixed(7)),
-          lng: Number(pos.coords.longitude.toFixed(7)),
-          accuracyMeters: acc,
-          recordedAt: new Date().toISOString(),
-        };
-        lastGpsFixRef.current = {
-          lat: sample.lat,
-          lng: sample.lng,
-          accuracy: acc,
-          updatedAt: Date.now(),
-        };
-        setGpsAccNote(
-          acc > 30
-            ? `Weak GPS ±${acc} m — tap map if pinpoint accuracy needed`
-            : `Live GPS ±${acc} m`
-        );
-        if (acc > 60) return;
-        setBreadcrumbs((prev) => {
-          const last = prev[prev.length - 1];
-          if (last && haversineMeters(last, sample) < 5) return prev;
-          return [...prev, sample];
-        });
-      },
-      (err) => setMsg(`Walk GPS notice: ${err.message} (you can still tap the map to drop pins).`),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 5000 }
-    );
   };
 
   const handleAttachFiles = async (files: FileList | null) => {
@@ -428,8 +426,14 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
         fix.source === 'stale_cache'
           ? ` (${Math.max(1, Math.round((Date.now() - fix.updatedAt) / 1000))}s cached)`
           : '';
-      setGpsAccNote(`Live GPS ±${Math.round(fix.accuracy)} m${ageTag}`);
+      const accRounded = Math.round(fix.accuracy);
+      setGpsAccNote(`Live GPS ±${accRounded} m${ageTag}`);
       addSurveyPinAt(fix.lat, fix.lng);
+      if (accRounded > 25) {
+        setMsg(
+          `Saved GPS pin at ${fix.lat.toFixed(5)}, ${fix.lng.toFixed(5)} (±${accRounded} m coarse — stay outdoors for sharper lock).`
+        );
+      }
     } catch (err) {
       setMsg(
         `GPS unavailable (${err instanceof Error ? err.message : 'Timeout'}). Enable phone GPS or tap map directly.`

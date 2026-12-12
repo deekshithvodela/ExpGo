@@ -99,6 +99,26 @@ async function main() {
     await page.click('[data-testid="mobile-admin-menu-map"]');
     await page.waitForSelector('.pogo-fullscreen');
     await page.waitForSelector('[data-testid="close-campus-map-btn"]');
+    await page.waitForSelector('[data-testid="studio-gps-telemetry"]');
+
+    // Verify live GPS tracking moves the campus dot freely across campus (never frozen on initial spot)
+    await context.setGeolocation({ latitude: 17.99900, longitude: 79.58960, accuracy: 20 });
+    await page.click('[data-testid="studio-refresh-gps-btn"]');
+    await page.waitForSelector('[data-testid="studio-gps-telemetry"]:has-text("17.99900")');
+    await context.setGeolocation({ latitude: 18.00145, longitude: 79.59125, accuracy: 38 });
+    await page.click('[data-testid="studio-refresh-gps-btn"]');
+    await page.waitForSelector('[data-testid="studio-gps-telemetry"]:has-text("18.00145")');
+    await page.click('[data-testid="map-mode-overview-btn"]');
+    await page.waitForSelector('[data-testid="overview-delegate-dot"]');
+    const dotCoords = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="overview-delegate-dot"]');
+      return { lat: el?.getAttribute('data-lat'), lng: el?.getAttribute('data-lng') };
+    });
+    if (dotCoords.lat !== '18.001450' || dotCoords.lng !== '79.591250') {
+      throw new Error(`Expected live overview red dot to move to 18.001450, 79.591250; got ${JSON.stringify(dotCoords)}`);
+    }
+    await page.click('[data-testid="map-mode-pogo-btn"]');
+
     // Test Walk Mode GPS drop latency, single-scroll pin list, Minimize -> Mini-Bar -> Expand, Overlays & 360px overflow
     await page.click('[data-testid="toggle-panel-survey-btn"]');
     await page.waitForSelector('[data-testid="minimize-walk-btn"]');
@@ -138,6 +158,8 @@ async function main() {
     await page.click('[data-testid="toggle-panel-overlays-btn"]');
     await page.waitForSelector('[data-testid="overlays-panel"]');
     await page.click('[data-testid="toggle-panel-overlays-btn"]');
+    // Restore off-campus coordinates before Delegate Card geofence test
+    await context.setGeolocation({ latitude: 17.95, longitude: 79.55, accuracy: 15 });
 
     await page.waitForSelector('[data-testid="toggle-panel-locations-btn"]');
     // Confirm clean slate starts with 0 locations, load samples inside full-view map HUD

@@ -14,10 +14,10 @@ export interface RawGpsSample {
 }
 
 export const KMC_CAMPUS_BOUNDS = {
-  minLat: 17.9968,
-  maxLat: 18.0044,
-  minLng: 79.5872,
-  maxLng: 79.5944,
+  minLat: 17.9958,
+  maxLat: 18.0052,
+  minLng: 79.5862,
+  maxLng: 79.5954,
 } as const;
 
 export function isInsideKmcCampus(lat: number, lng: number): boolean {
@@ -37,10 +37,10 @@ export interface DelegatePosition {
 }
 
 /**
- * Filter indoor/multi-path GPS drift and sub-3m stationary jitter:
- * - Samples with accuracy > 25m are marked `'weak'`. When a previous lock exists and the
- *   coarse sample jumps > 12m, keep the stable coordinates rather than teleporting the avatar.
- * - Stationary jitter under 3m keeps the previous lock coordinates.
+ * Smooth stationary GPS jitter while ensuring mobile movement is never frozen permanently:
+ * - Suppress only brief (<8s) single noisy multi-path spikes when holding a tight ('good' <=25m) lock
+ *   or extreme coarse spikes (>120m accuracy jumping >50m within 15s).
+ * - Always accept samples that improve accuracy, use standard mobile GNSS (<=65m), or arrive >=8s later.
  */
 export function filterGpsSample(
   prev: RawGpsSample | null,
@@ -55,8 +55,34 @@ export function filterGpsSample(
   }
 
   const jumpMeters = haversineMeters(prev, next);
-  if (isWeak && jumpMeters > 12) {
-    return { lat: prev.lat, lng: prev.lng, acc: next.acc, quality: 'weak', updatedAt };
+  const elapsedMs = Math.max(0, updatedAt - (prev.updatedAt ?? updatedAt));
+  const accuracyImproved =
+    typeof next.acc === 'number' && typeof prev.acc === 'number' && next.acc <= prev.acc;
+  const prevStrong = prev.quality === 'good';
+
+  const transientWeakSpike =
+    isWeak && prevStrong && jumpMeters > 25 && elapsedMs < 8000 && !accuracyImproved;
+  const severeTowerSpike =
+    typeof next.acc === 'number' &&
+    next.acc > 120 &&
+    prevStrong &&
+    jumpMeters > 50 &&
+    elapsedMs < 15000;
+  const excessiveCoarseJump =
+    typeof next.acc === 'number' &&
+    next.acc > 65 &&
+    prevStrong &&
+    jumpMeters > 35 &&
+    elapsedMs < 12000;
+
+  if (transientWeakSpike || severeTowerSpike || excessiveCoarseJump) {
+    return {
+      lat: prev.lat,
+      lng: prev.lng,
+      acc: next.acc,
+      quality: 'weak',
+      updatedAt: prev.updatedAt ?? updatedAt,
+    };
   }
 
   if (!isWeak && jumpMeters < 3) {
@@ -156,43 +182,95 @@ export function useCampusNavigation(locations: MapLocation[]) {
       setGpsError('Geolocation unavailable in this browser');
       return;
     }
+    const applyPos = (pos: GeolocationPosition) => {
+      setGpsError(null);
+      setRawGps((prev) =>
+        filterGpsSample(prev, {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          acc: pos.coords.accuracy,
+          updatedAt: Date.now(),
+        })
+      );
+    };
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setGpsError(null);
-        setRawGps((prev) =>
-          filterGpsSample(prev, {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            acc: pos.coords.accuracy,
-          })
+      applyPos,
+      (err) => {
+        // Fallback to cached/network fix if fresh high-accuracy request times out
+        navigator.geolocation.getCurrentPosition(
+          applyPos,
+          (err2) => setGpsError(err2.message || err.message),
+          { enableHighAccuracy: false, timeout: 4000, maximumAge: 30000 }
         );
       },
-      (err) => {
-        setGpsError(err.message);
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 5000 }
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
     );
   }, []);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
-    const watchId = navigator.geolocation.watchPosition(
-      (pos) => {
-        setGpsError(null);
-        setRawGps((prev) =>
-          filterGpsSample(prev, {
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            acc: pos.coords.accuracy,
-          })
-        );
+    let cancelled = false;
+    let watchId: number | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let useHighAccuracy = true;
+
+    const applyPos = (pos: GeolocationPosition) => {
+      if (cancelled) return;
+      useHighAccuracy = true;
+      setGpsError(null);
+      setRawGps((prev) =>
+        filterGpsSample(prev, {
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          acc: pos.coords.accuracy,
+          updatedAt: Date.now(),
+        })
+      );
+    };
+
+    const startWatcher = () => {
+      if (cancelled || !navigator.geolocation) return;
+      if (watchId !== null) {
+        navigator.geolocation.clearWatch(watchId);
+        watchId = null;
+      }
+      watchId = navigator.geolocation.watchPosition(
+        applyPos,
+        (err) => {
+          if (cancelled) return;
+          setGpsError(err.message || 'GPS timeout');
+          // Auto-recover from transient TIMEOUT errors instead of stalling live tracking
+          if (err.code === 3 && !retryTimer) {
+            useHighAccuracy = false;
+            retryTimer = setTimeout(() => {
+              retryTimer = null;
+              startWatcher();
+            }, 2500);
+          }
+        },
+        {
+          enableHighAccuracy: useHighAccuracy,
+          timeout: useHighAccuracy ? 15000 : 10000,
+          maximumAge: useHighAccuracy ? 2000 : 15000,
+        }
+      );
+    };
+
+    // Fast initial warm-up before high-accuracy GNSS finishes cold lock
+    navigator.geolocation.getCurrentPosition(
+      applyPos,
+      () => {
+        // Watcher handles ongoing fixes and error surfacing
       },
-      (err) => {
-        setGpsError(err.message);
-      },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 8000 }
+      { enableHighAccuracy: false, timeout: 4000, maximumAge: 15000 }
     );
-    return () => navigator.geolocation.clearWatch(watchId);
+    startWatcher();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+    };
   }, []);
 
   const delegatePosition: DelegatePosition = useMemo(() => {

@@ -752,15 +752,15 @@ textarea {
     display: none !important;
   }
   .pogo-hud-rail {
-    top: 34%;
-    gap: 0.28rem;
+    top: 44%;
+    gap: 0.26rem;
   }
   .pogo-hud-rail.sheet-open {
-    top: 30%;
+    top: 38%;
   }
   .pogo-rail-btn {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
   }
   .pogo-studio-sheet {
     max-height: 50dvh;
