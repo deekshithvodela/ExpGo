@@ -61,6 +61,14 @@ interface KmcCampusMapProps {
 
 const KMC_QUERY = 'Kakatiya Medical College, Warangal, Telangana, India';
 
+const DEFAULT_INDOOR_ANCHOR_SPOTS = [
+  { lat: 17.99876, lng: 79.58955, label: 'KMC Main Gate' },
+  { lat: 18.00095, lng: 79.59088, label: 'Academic Block' },
+  { lat: 18.00222, lng: 79.59153, label: 'Kakatiya Auditorium' },
+  { lat: 18.00228, lng: 79.59122, label: 'KMC Skill Center' },
+  { lat: 18.00038, lng: 79.59028, label: 'Central Library' },
+] as const;
+
 function createHeadingArrowSvg(colorHex: string): string {
   const gradId = colorHex === '#d83a2f' ? 'kmcConeRed' : 'kmcConeAmber';
   return `<svg width="92" height="92" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;pointer-events:none;">
@@ -608,7 +616,10 @@ function MapLibre3DStage({
     const map = mapRef.current;
     if (!map) return;
 
-    const isLiveBody = delegateSource === 'gps_on_campus' || delegateSource === 'simulated_walk';
+    const isLiveBody =
+      delegateSource === 'gps_on_campus' ||
+      delegateSource === 'simulated_walk' ||
+      delegateSource === 'manual_anchor';
     const dotColor = isLiveBody ? '#d83a2f' : '#c78b32';
 
     if (typeof userHeadingDeg === 'number' && Number.isFinite(userHeadingDeg)) {
@@ -958,7 +969,10 @@ function ZoomedOutCampusOverview({
       return `${p.xPct},${p.yPct}`;
     })
     .join(' ');
-  const isLiveBody = delegateSource === 'gps_on_campus' || delegateSource === 'simulated_walk';
+  const isLiveBody =
+    delegateSource === 'gps_on_campus' ||
+    delegateSource === 'simulated_walk' ||
+    delegateSource === 'manual_anchor';
   const avatarColor = isLiveBody ? '#d83a2f' : '#c78b32';
 
   const onCampusSurveyPins = surveyPins.filter(
@@ -1409,6 +1423,7 @@ export function KmcCampusMap({
   const [followUser, setFollowUser] = useState<boolean>(true);
   const [gpsPromptDismissed, setGpsPromptDismissed] = useState<boolean>(false);
   const [showPermissionSteps, setShowPermissionSteps] = useState<boolean>(false);
+  const [manualAnchorOpen, setManualAnchorOpen] = useState<boolean>(false);
   const [manualHeading, setManualHeading] = useState<number | null>(null);
   const [webglFailed, setWebglFailed] = useState<boolean>(false);
   const [googleSteps, setGoogleSteps] = useState<Array<{ instruction: string; distanceMeters: number }> | null>(null);
@@ -1430,6 +1445,10 @@ export function KmcCampusMap({
     setTargetId,
     rawGps,
     delegatePosition,
+    gpsFixMethod,
+    gpsAcquiringSeconds,
+    manualAnchorPos,
+    setManualCampusAnchor,
     gpsError,
     gpsErrorCode,
     gpsPermissionState,
@@ -1458,11 +1477,32 @@ export function KmcCampusMap({
   }, [rawGps, onLiveGpsFix]);
 
   useEffect(() => {
-    if (delegatePosition.source === 'gps_on_campus' && !hasAutoCenteredRef.current) {
+    if (
+      (delegatePosition.source === 'gps_on_campus' || delegatePosition.source === 'manual_anchor') &&
+      !hasAutoCenteredRef.current
+    ) {
       hasAutoCenteredRef.current = true;
       setRecenterNonce((n) => n + 1);
     }
   }, [delegatePosition.source]);
+
+  const anchorPresets = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ lat: number; lng: number; label: string }> = [];
+    for (const loc of locations.slice(0, 6)) {
+      if (!seen.has(loc.name)) {
+        seen.add(loc.name);
+        list.push({ lat: loc.latitude, lng: loc.longitude, label: loc.name });
+      }
+    }
+    for (const spot of DEFAULT_INDOOR_ANCHOR_SPOTS) {
+      if (!seen.has(spot.label)) {
+        seen.add(spot.label);
+        list.push({ ...spot });
+      }
+    }
+    return list;
+  }, [locations]);
 
   useEffect(() => {
     if (pickerMode && !allow3DPicker) {
@@ -1797,73 +1837,133 @@ export function KmcCampusMap({
           </div>
         )}
 
-        {/* Strict KMC-Only Geofence / GPS Status Chip */}
+        {/* Strict KMC-Only Geofence / GPS Status Chip + Indoor Spot Override */}
         {!pickerMode && (
-          <div
-            data-testid="geofence-status-banner"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '0.45rem',
-              padding: '0.26rem 0.55rem',
-              borderRadius: '4px',
-              background: 'rgba(22, 22, 21, 0.9)',
-              border: `1px solid ${delegatePosition.source === 'gps_on_campus' ? 'rgba(63, 145, 100, 0.45)' : 'rgba(199, 139, 50, 0.55)'}`,
-              fontSize: '0.71rem',
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span>
-              {delegatePosition.source === 'gps_off_campus_preview' &&
-                `Outside KMC campus (${offCampusDistanceKm ?? '—'} km away) — Previewing routes from Main Gate`}
-              {delegatePosition.source === 'gps_coarse_approximate' &&
-                `${allowCoarseFallback ? 'Basic Map' : 'Approximate GPS'} (±${Math.round(delegatePosition.accuracyMeters ?? 2000)}m) — ${
-                  allowCoarseFallback ? 'Low-accuracy mode' : 'Enable Precise Location'
-                }`}
-              {delegatePosition.source === 'campus_gate_fallback' &&
-                (allowCoarseFallback
-                  ? 'Basic Map — Previewing KMC campus from Main Gate'
-                  : gpsError
-                  ? `GPS (${gpsError}) — Previewing KMC campus from Main Gate`
-                  : 'Acquiring GPS — Previewing KMC campus from Main Gate')}
-              {delegatePosition.source === 'gps_on_campus' &&
-                `On KMC Campus • Live GPS ±${Math.round(delegatePosition.accuracyMeters ?? 10)}m${
-                  userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''
-                }`}
-            </span>
-            {delegatePosition.source !== 'gps_on_campus' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexShrink: 0 }}>
-                {(delegatePosition.source === 'gps_off_campus_preview' ||
-                  delegatePosition.source === 'gps_coarse_approximate') && (
+          <div style={{ display: 'grid', gap: '0.28rem' }}>
+            <div
+              data-testid="geofence-status-banner"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.4rem',
+                flexWrap: 'wrap',
+                padding: '0.26rem 0.55rem',
+                borderRadius: '4px',
+                background: 'rgba(22, 22, 21, 0.9)',
+                border: `1px solid ${
+                  delegatePosition.source === 'gps_on_campus' || delegatePosition.source === 'manual_anchor'
+                    ? 'rgba(63, 145, 100, 0.45)'
+                    : 'rgba(199, 139, 50, 0.55)'
+                }`,
+                fontSize: '0.71rem',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              <span>
+                {delegatePosition.source === 'gps_off_campus_preview' &&
+                  `Outside KMC campus (${offCampusDistanceKm ?? '—'} km away) — Previewing routes from Main Gate`}
+                {delegatePosition.source === 'gps_coarse_approximate' &&
+                  `${allowCoarseFallback ? 'Basic Map' : 'Approximate GPS'} (±${Math.round(delegatePosition.accuracyMeters ?? 2000)}m) — ${
+                    allowCoarseFallback ? 'Low-accuracy mode' : 'Enable Precise Location'
+                  }`}
+                {delegatePosition.source === 'manual_anchor' &&
+                  `Pinned at ${manualAnchorPos?.label ?? 'Campus Spot'} • Indoor Mode${
+                    userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''
+                  }`}
+                {delegatePosition.source === 'campus_gate_fallback' &&
+                  (allowCoarseFallback
+                    ? 'Basic Map — Previewing KMC campus from Main Gate'
+                    : gpsError
+                    ? `GPS (${gpsError}) — Previewing from Gate`
+                    : gpsAcquiringSeconds >= 6
+                    ? `Slow GNSS indoors (${gpsAcquiringSeconds}s) — Set Spot or enable Wi-Fi`
+                    : `Acquiring GPS (${gpsAcquiringSeconds}s) — Scanning GNSS & Wi-Fi…`)}
+                {delegatePosition.source === 'gps_on_campus' &&
+                  `On KMC Campus • ${gpsFixMethod === 'fused' ? 'Wi-Fi/Fused' : 'Live GPS'} ±${Math.round(
+                    delegatePosition.accuracyMeters ?? 10
+                  )}m${userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''}`}
+              </span>
+              {delegatePosition.source !== 'gps_on_campus' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.32rem', flexShrink: 0, flexWrap: 'wrap' }}>
+                  {(delegatePosition.source === 'gps_off_campus_preview' ||
+                    delegatePosition.source === 'gps_coarse_approximate') && (
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      style={{ padding: '0.12rem 0.48rem', fontSize: '0.68rem' }}
+                      onClick={() =>
+                        window.open(
+                          'https://www.google.com/maps/dir/?api=1&destination=17.99876,79.58955',
+                          '_blank',
+                          'noopener,noreferrer'
+                        )
+                      }
+                      data-testid="open-maps-to-kmc-btn"
+                    >
+                      Open Maps to KMC
+                    </button>
+                  )}
+                  {(delegatePosition.source === 'campus_gate_fallback' ||
+                    delegatePosition.source === 'gps_coarse_approximate' ||
+                    delegatePosition.source === 'manual_anchor') && (
+                    <button
+                      type="button"
+                      className={`btn ${manualAnchorOpen ? 'btn-primary' : 'btn-ghost'}`}
+                      style={{ padding: '0.1rem 0.42rem', fontSize: '0.68rem' }}
+                      onClick={() => setManualAnchorOpen((v) => !v)}
+                      data-testid="toggle-manual-anchor-btn"
+                    >
+                      {delegatePosition.source === 'manual_anchor' ? 'Change' : 'Set Spot'}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn btn-primary"
-                    style={{ padding: '0.12rem 0.48rem', fontSize: '0.68rem' }}
-                    onClick={() =>
-                      window.open(
-                        'https://www.google.com/maps/dir/?api=1&destination=17.99876,79.58955',
-                        '_blank',
-                        'noopener,noreferrer'
-                      )
-                    }
-                    data-testid="open-maps-to-kmc-btn"
+                    className="btn btn-ghost"
+                    style={{ padding: '0.1rem 0.42rem', fontSize: '0.68rem' }}
+                    onClick={() => {
+                      setManualAnchorOpen(false);
+                      requestCompassPermission();
+                      refreshGps();
+                    }}
+                    data-testid="retry-gps-btn"
                   >
-                    Open Maps to KMC
+                    {delegatePosition.source === 'manual_anchor' ? 'Use Live GPS' : 'Retry GPS'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="btn btn-ghost"
-                  style={{ padding: '0.1rem 0.42rem', fontSize: '0.68rem' }}
-                  onClick={() => {
-                    requestCompassPermission();
-                    refreshGps();
-                  }}
-                  data-testid="retry-gps-btn"
-                >
-                  Retry GPS
-                </button>
+                </div>
+              )}
+            </div>
+
+            {manualAnchorOpen && (
+              <div
+                data-testid="manual-anchor-picker"
+                style={{
+                  display: 'flex',
+                  gap: '0.3rem',
+                  flexWrap: 'wrap',
+                  padding: '0.32rem 0.48rem',
+                  borderRadius: '4px',
+                  background: 'rgba(22, 22, 21, 0.94)',
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                {anchorPresets.map((spot) => (
+                  <button
+                    key={spot.label}
+                    type="button"
+                    className={`btn ${manualAnchorPos?.label === spot.label ? 'btn-primary' : 'btn-ghost'}`}
+                    style={{ padding: '0.16rem 0.46rem', fontSize: '0.68rem' }}
+                    onClick={() => {
+                      setManualCampusAnchor(spot);
+                      setManualAnchorOpen(false);
+                      setFollowUser(true);
+                      setRecenterNonce((n) => n + 1);
+                    }}
+                    data-testid={`manual-anchor-${spot.label.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                  >
+                    {spot.label}
+                  </button>
+                ))}
               </div>
             )}
           </div>

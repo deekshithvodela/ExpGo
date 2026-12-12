@@ -139,7 +139,7 @@ function requestPosition(options: PositionOptions): Promise<GpsFixSample> {
 
 async function acquireGpsWithFallback(recentFix?: GpsFixSample | null): Promise<GpsFixSample> {
   const now = Date.now();
-  if (recentFix && now - recentFix.updatedAt <= 12000 && recentFix.accuracy <= 65) {
+  if (recentFix && now - recentFix.updatedAt <= 15000 && recentFix.accuracy <= 85) {
     return { ...recentFix, source: 'warm_cache' };
   }
   if (typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -152,15 +152,38 @@ async function acquireGpsWithFallback(recentFix?: GpsFixSample | null): Promise<
     }
     throw new Error('Browser Geolocation API is unavailable.');
   }
-  try {
-    const pos = await requestPosition({ enableHighAccuracy: true, timeout: 4500, maximumAge: 3000 });
+
+  const validateAndReturn = (pos: GpsFixSample) => {
     if (pos.accuracy > MAX_VALID_CAMPUS_GPS_ACCURACY_M) {
       throw new Error(
         `Only Approximate GPS (±${Math.round(pos.accuracy)} m) active — enable Precise Location or tap map.`
       );
     }
     return pos;
-  } catch (err) {
+  };
+
+  try {
+    // Race fresh GNSS against a staggered Wi-Fi/Fused fallback so indoor roofs resolve fast without blocking
+    const gnssPromise = requestPosition({ enableHighAccuracy: true, timeout: 5500, maximumAge: 5000 });
+    const delayedFusedPromise = new Promise<GpsFixSample>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        requestPosition({ enableHighAccuracy: false, timeout: 4000, maximumAge: 30000 })
+          .then(resolve)
+          .catch(reject);
+      }, 1500);
+      gnssPromise
+        .then(() => clearTimeout(timer))
+        .catch(() => {
+          // Allow staggered Fused request to execute as immediate recovery on GNSS error
+        });
+    });
+
+    const winner = await Promise.any([
+      gnssPromise.then(validateAndReturn),
+      delayedFusedPromise.then(validateAndReturn),
+    ]);
+    return winner;
+  } catch (aggErr) {
     if (
       recentFix &&
       Date.now() - recentFix.updatedAt <= 120000 &&
@@ -168,7 +191,11 @@ async function acquireGpsWithFallback(recentFix?: GpsFixSample | null): Promise<
     ) {
       return { ...recentFix, source: 'stale_cache' };
     }
-    throw err instanceof Error ? err : new Error('Timeout expired');
+    if (aggErr instanceof AggregateError && aggErr.errors.length > 0) {
+      const firstErr = aggErr.errors[0];
+      if (firstErr instanceof Error) throw firstErr;
+    }
+    throw aggErr instanceof Error ? aggErr : new Error('Timeout expired');
   }
 }
 

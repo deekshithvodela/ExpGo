@@ -159,6 +159,14 @@ describe('GPS Noise Filter & Drift Smoothing', () => {
       true
     );
     expect(coarseFarOffCampus.source).toBe('gps_off_campus_preview');
+
+    const manualIndoor = classifyGpsPosition(null, null, anchor, gate, false, {
+      lat: 18.00222,
+      lng: 79.59153,
+      label: 'Kakatiya Auditorium',
+    });
+    expect(manualIndoor.source).toBe('manual_anchor');
+    expect(manualIndoor.lat).toBeCloseTo(18.00222, 5);
   });
 
   it('smooths compass headings across 0/360 and extracts Chrome/Safari headings', () => {

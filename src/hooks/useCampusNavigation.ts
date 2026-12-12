@@ -41,9 +41,16 @@ export interface DelegatePosition {
     | 'gps_on_campus'
     | 'gps_off_campus_preview'
     | 'gps_coarse_approximate'
+    | 'manual_anchor'
     | 'campus_gate_fallback'
     | 'simulated_walk';
   accuracyMeters?: number;
+}
+
+export interface ManualAnchorPos {
+  lat: number;
+  lng: number;
+  label: string;
 }
 
 export function normalizeDegrees(deg: number): number {
@@ -87,13 +94,21 @@ export function classifyGpsPosition(
   simulatedPos: { lat: number; lng: number } | null,
   campusAnchor: { lat: number; lng: number },
   campusGateFallback: { lat: number; lng: number },
-  allowCoarseFallback = false
+  allowCoarseFallback = false,
+  manualAnchorPos: ManualAnchorPos | null = null
 ): DelegatePosition {
   if (simulatedPos) {
     return {
       lat: simulatedPos.lat,
       lng: simulatedPos.lng,
       source: 'simulated_walk',
+    };
+  }
+  if (manualAnchorPos) {
+    return {
+      lat: manualAnchorPos.lat,
+      lng: manualAnchorPos.lng,
+      source: 'manual_anchor',
     };
   }
   if (!rawGps) {
@@ -285,8 +300,12 @@ export function useCampusNavigation(locations: MapLocation[]) {
   const [viewMode, setViewMode] = useState<MapViewMode>('pokemon_nav');
   const [targetId, setTargetId] = useState<string | null>(null);
   const [rawGps, setRawGps] = useState<RawGpsSample | null>(null);
+  const rawGpsRef = useRef<RawGpsSample | null>(null);
   const [simulatedPos, setSimulatedPos] = useState<{ lat: number; lng: number } | null>(null);
   const [simulatedHeadingDeg, setSimulatedHeadingDeg] = useState<number | null>(null);
+  const [manualAnchorPos, setManualAnchorPos] = useState<ManualAnchorPos | null>(null);
+  const [gpsFixMethod, setGpsFixMethod] = useState<'gnss' | 'fused' | null>(null);
+  const [gpsAcquiringSeconds, setGpsAcquiringSeconds] = useState<number>(0);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [gpsErrorCode, setGpsErrorCode] = useState<GpsErrorCode>(null);
   const [gpsPermissionState, setGpsPermissionState] = useState<GpsPermissionState>(() =>
@@ -445,46 +464,67 @@ export function useCampusNavigation(locations: MapLocation[]) {
     };
   }, [compassPermissionState]);
 
-  const recordGeolocationSample = useCallback((pos: GeolocationPosition) => {
-    setGpsPermissionState('granted');
-    setGpsError(null);
-    setGpsErrorCode(null);
+  const recordGeolocationSample = useCallback(
+    (pos: GeolocationPosition, streamMethod: 'gnss' | 'fused' = 'gnss') => {
+      setGpsPermissionState('granted');
+      setGpsError(null);
+      setGpsErrorCode(null);
+      setGpsAcquiringSeconds(0);
 
-    const nextSample = {
-      lat: pos.coords.latitude,
-      lng: pos.coords.longitude,
-      acc: pos.coords.accuracy,
-      updatedAt: Date.now(),
-    };
+      const nextSample = {
+        lat: pos.coords.latitude,
+        lng: pos.coords.longitude,
+        acc: pos.coords.accuracy,
+        updatedAt: Date.now(),
+      };
 
-    // Derive walking course heading when valid hardware speed heading or displacement >= 3m exists
-    if (
-      typeof pos.coords.heading === 'number' &&
-      Number.isFinite(pos.coords.heading) &&
-      pos.coords.heading >= 0 &&
-      (typeof pos.coords.speed !== 'number' || pos.coords.speed > 0.35)
-    ) {
-      setCourseHeadingDeg((prev) => smoothHeadingDegrees(prev, pos.coords.heading!, 0.45));
-    } else if (
-      typeof nextSample.acc !== 'number' ||
-      nextSample.acc <= MAX_VALID_CAMPUS_GPS_ACCURACY_M
-    ) {
-      const prevPt = prevCourseSampleRef.current;
-      if (prevPt && haversineMeters(prevPt, nextSample) >= 3) {
-        const segBearing = bearingDegrees(prevPt, nextSample);
-        setCourseHeadingDeg((prev) => smoothHeadingDegrees(prev, segBearing, 0.45));
-        prevCourseSampleRef.current = { lat: nextSample.lat, lng: nextSample.lng };
-      } else if (!prevPt) {
-        prevCourseSampleRef.current = { lat: nextSample.lat, lng: nextSample.lng };
+      // Derive walking course heading when valid hardware speed heading or displacement >= 3m exists
+      if (
+        typeof pos.coords.heading === 'number' &&
+        Number.isFinite(pos.coords.heading) &&
+        pos.coords.heading >= 0 &&
+        (typeof pos.coords.speed !== 'number' || pos.coords.speed > 0.35)
+      ) {
+        setCourseHeadingDeg((prev) => smoothHeadingDegrees(prev, pos.coords.heading!, 0.45));
+      } else if (
+        typeof nextSample.acc !== 'number' ||
+        nextSample.acc <= MAX_VALID_CAMPUS_GPS_ACCURACY_M
+      ) {
+        const prevPt = prevCourseSampleRef.current;
+        if (prevPt && haversineMeters(prevPt, nextSample) >= 3) {
+          const segBearing = bearingDegrees(prevPt, nextSample);
+          setCourseHeadingDeg((prev) => smoothHeadingDegrees(prev, segBearing, 0.45));
+          prevCourseSampleRef.current = { lat: nextSample.lat, lng: nextSample.lng };
+        } else if (!prevPt) {
+          prevCourseSampleRef.current = { lat: nextSample.lat, lng: nextSample.lng };
+        }
       }
-    }
 
-    setRawGps((prev) => filterGpsSample(prev, nextSample));
-  }, []);
+      const filtered = filterGpsSample(rawGpsRef.current, nextSample);
+      const changed =
+        !rawGpsRef.current ||
+        filtered.lat !== rawGpsRef.current.lat ||
+        filtered.lng !== rawGpsRef.current.lng ||
+        filtered.acc !== rawGpsRef.current.acc;
+      rawGpsRef.current = filtered;
+      setRawGps(filtered);
+
+      if (streamMethod === 'gnss' && typeof nextSample.acc === 'number' && nextSample.acc <= 65) {
+        setGpsFixMethod('gnss');
+      } else if (changed) {
+        setGpsFixMethod((prevMethod) => (prevMethod === 'gnss' ? 'gnss' : streamMethod));
+      }
+    },
+    []
+  );
 
   const refreshGps = useCallback(() => {
     setSimulatedPos(null);
     setSimulatedHeadingDeg(null);
+    setManualAnchorPos(null);
+    setGpsAcquiringSeconds(0);
+    setGpsError(null);
+    setGpsErrorCode(null);
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setGpsPermissionState('unsupported');
       setGpsErrorCode('UNSUPPORTED');
@@ -492,13 +532,25 @@ export function useCampusNavigation(locations: MapLocation[]) {
       return;
     }
     setWatchNonce((n) => n + 1);
+    // Warm Fused / Wi-Fi seed responds quickly even indoors while fresh GNSS acquires in parallel
     navigator.geolocation.getCurrentPosition(
-      recordGeolocationSample,
+      (pos) => recordGeolocationSample(pos, 'fused'),
+      () => {
+        // Primary GNSS call handles error reporting if both streams fail
+      },
+      { enableHighAccuracy: false, timeout: 4000, maximumAge: 60000 }
+    );
+    navigator.geolocation.getCurrentPosition(
+      (pos) => recordGeolocationSample(pos, 'gnss'),
       (err) => {
         const mapped = mapGeolocationErrorCode(err);
-        if (mapped.code === 'PERMISSION_DENIED') setGpsPermissionState('denied');
-        setGpsErrorCode(mapped.code);
-        setGpsError(mapped.message);
+        if (mapped.code === 'PERMISSION_DENIED') {
+          setGpsPermissionState('denied');
+        }
+        if (mapped.code === 'PERMISSION_DENIED' || !rawGpsRef.current) {
+          setGpsErrorCode(mapped.code);
+          setGpsError(mapped.message);
+        }
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
     );
@@ -509,61 +561,92 @@ export function useCampusNavigation(locations: MapLocation[]) {
     setAllowCoarseFallback(true);
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
     navigator.geolocation.getCurrentPosition(
-      recordGeolocationSample,
+      (pos) => recordGeolocationSample(pos, 'fused'),
       () => {
         // Gate preview fallback remains active cleanly
       },
-      { enableHighAccuracy: false, timeout: 5000, maximumAge: 60000 }
+      { enableHighAccuracy: false, timeout: 5000, maximumAge: 120000 }
     );
   }, [recordGeolocationSample]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !navigator.geolocation) return;
     let cancelled = false;
-    let watchId: number | null = null;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const startWatcher = () => {
-      if (cancelled || !navigator.geolocation) return;
-      if (watchId !== null) {
-        navigator.geolocation.clearWatch(watchId);
-        watchId = null;
+    const handleStreamError = (err: GeolocationPositionError, isPrimaryGnss: boolean) => {
+      if (cancelled) return;
+      const mapped = mapGeolocationErrorCode(err);
+      if (mapped.code === 'PERMISSION_DENIED') {
+        setGpsPermissionState('denied');
+        setGpsErrorCode(mapped.code);
+        setGpsError(mapped.message);
+        return;
       }
-      // Strictly demand high-accuracy GNSS here so ±2000m cell towers never poison live campus lock
-      watchId = navigator.geolocation.watchPosition(
-        (pos) => {
-          if (!cancelled) recordGeolocationSample(pos);
-        },
-        (err) => {
-          if (cancelled) return;
-          const mapped = mapGeolocationErrorCode(err);
-          if (mapped.code === 'PERMISSION_DENIED') setGpsPermissionState('denied');
-          setGpsErrorCode(mapped.code);
-          setGpsError(mapped.message);
-          // Auto-recover from transient TIMEOUT errors while keeping high accuracy intact
-          if (err.code === 3 && !retryTimer) {
-            retryTimer = setTimeout(() => {
-              retryTimer = null;
-              startWatcher();
-            }, 3000);
-          }
-        },
-        {
-          enableHighAccuracy: true,
-          timeout: 20000,
-          maximumAge: 2000,
-        }
-      );
+      // Keep UI free of spurious timeout banners once Fused / GNSS has locked; hardware watch continues listening
+      if (isPrimaryGnss && !rawGpsRef.current) {
+        setGpsErrorCode(mapped.code);
+        setGpsError(mapped.message);
+      }
     };
 
-    startWatcher();
+    // 1. Instant warm OS location seed (<100ms when Google Play Services / CoreLocation has recent cache)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        if (!cancelled) recordGeolocationSample(pos, 'fused');
+      },
+      () => {
+        // Continuous watchers below remain active
+      },
+      { enableHighAccuracy: false, timeout: 4000, maximumAge: 300000 }
+    );
+
+    // 2. Balanced Wi-Fi/Cell Fused watcher ensures indoors/roof coverage doesn't stall forever on cold GNSS
+    const fusedWatchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!cancelled) recordGeolocationSample(pos, 'fused');
+      },
+      (err) => handleStreamError(err, false),
+      { enableHighAccuracy: false, timeout: 10000, maximumAge: 15000 }
+    );
+
+    // 3. Continuous high-accuracy GNSS watcher (never torn down on transient timeouts so satellites stay warm)
+    const gnssWatchId = navigator.geolocation.watchPosition(
+      (pos) => {
+        if (!cancelled) recordGeolocationSample(pos, 'gnss');
+      },
+      (err) => handleStreamError(err, true),
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
+    );
 
     return () => {
       cancelled = true;
-      if (retryTimer) clearTimeout(retryTimer);
-      if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+      navigator.geolocation.clearWatch(fusedWatchId);
+      navigator.geolocation.clearWatch(gnssWatchId);
     };
   }, [watchNonce, recordGeolocationSample]);
+
+  // Track elapsed acquisition time only while still waiting for an initial fix on screen
+  useEffect(() => {
+    if (
+      rawGps ||
+      manualAnchorPos ||
+      simulatedPos ||
+      gpsPermissionState === 'denied' ||
+      gpsPermissionState === 'unsupported'
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setGpsAcquiringSeconds((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [rawGps, manualAnchorPos, simulatedPos, gpsPermissionState]);
+
+  const setManualCampusAnchor = useCallback((anchor: ManualAnchorPos | null) => {
+    setSimulatedPos(null);
+    setSimulatedHeadingDeg(null);
+    setManualAnchorPos(anchor);
+  }, []);
 
   const delegatePosition: DelegatePosition = useMemo(
     () =>
@@ -572,9 +655,10 @@ export function useCampusNavigation(locations: MapLocation[]) {
         simulatedPos,
         campusAnchor,
         campusGateFallback,
-        allowCoarseFallback
+        allowCoarseFallback,
+        manualAnchorPos
       ),
-    [rawGps, simulatedPos, campusAnchor, campusGateFallback, allowCoarseFallback]
+    [rawGps, simulatedPos, campusAnchor, campusGateFallback, allowCoarseFallback, manualAnchorPos]
   );
 
   const offCampusDistanceKm = useMemo(() => {
@@ -656,6 +740,10 @@ export function useCampusNavigation(locations: MapLocation[]) {
     setTargetId,
     rawGps,
     delegatePosition,
+    gpsFixMethod,
+    gpsAcquiringSeconds,
+    manualAnchorPos,
+    setManualCampusAnchor,
     gpsError,
     gpsErrorCode,
     gpsPermissionState,

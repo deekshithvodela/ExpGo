@@ -209,6 +209,50 @@ async function main() {
     await context.setGeolocation({ latitude: 17.95, longitude: 79.55, accuracy: 15 });
     await page.click('[data-testid="retry-gps-btn"]');
     await page.waitForSelector('[data-testid="open-maps-to-kmc-btn"]');
+
+    // Verify dual-stream Fused fallback resolves even when GNSS (enableHighAccuracy: true) hangs indoors, AND Set Spot indoor override works
+    const indoorPage = await context.newPage();
+    indoorPage.on('pageerror', (err) => pageErrors.push(err.message));
+    await indoorPage.addInitScript(() => {
+      const geo = navigator.geolocation;
+      const fakePos = {
+        coords: { latitude: 18.00228, longitude: 79.59122, accuracy: 28, altitude: null, altitudeAccuracy: null, heading: null, speed: null },
+        timestamp: Date.now(),
+      };
+      geo.watchPosition = (ok, _err, opts) => {
+        if (opts && opts.enableHighAccuracy) return 9991;
+        setTimeout(() => ok(fakePos), 30);
+        return 9992;
+      };
+      geo.getCurrentPosition = (ok, _err, opts) => {
+        if (opts && opts.enableHighAccuracy) return;
+        setTimeout(() => ok(fakePos), 20);
+      };
+      geo.clearWatch = () => {};
+    });
+    await indoorPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await indoorPage.click('[data-testid="sandbox-delegate-demo-btn"]');
+    await indoorPage.click('[data-testid="open-campus-map-btn"]');
+    await indoorPage.waitForSelector('[data-testid="geofence-status-banner"]:has-text("Wi-Fi/Fused ±28m")');
+    await indoorPage.close();
+
+    // Verify Set Spot indoor landmark anchor when GPS stalls at Gate fallback
+    const anchorPage = await context.newPage();
+    anchorPage.on('pageerror', (err) => pageErrors.push(err.message));
+    await anchorPage.addInitScript(() => {
+      navigator.geolocation.watchPosition = () => 9993;
+      navigator.geolocation.getCurrentPosition = () => {};
+      navigator.geolocation.clearWatch = () => {};
+    });
+    await anchorPage.goto(baseUrl, { waitUntil: 'networkidle' });
+    await anchorPage.click('[data-testid="sandbox-delegate-demo-btn"]');
+    await anchorPage.click('[data-testid="open-campus-map-btn"]');
+    await anchorPage.waitForSelector('[data-testid="toggle-manual-anchor-btn"]');
+    await anchorPage.click('[data-testid="toggle-manual-anchor-btn"]');
+    await anchorPage.waitForSelector('[data-testid="manual-anchor-picker"]');
+    await anchorPage.click('[data-testid="manual-anchor-kakatiya-auditorium"]');
+    await anchorPage.waitForSelector('[data-testid="geofence-status-banner"]:has-text("Pinned at Kakatiya Auditorium")');
+    await anchorPage.close();
     // Verify Pokeball center orb removed and avatar core + pulse ring share centered coordinates
     const orbCount = await page.locator('[data-testid="pogo-center-orb"]').count();
     if (orbCount !== 0) throw new Error('Expected Pokeball orb to be removed');
