@@ -1,4 +1,4 @@
-import { KMC_ROAD_EDGES, KMC_ROAD_NODES } from '../data/kmcCampusGeoJson';
+import { KMC_NAVIGABLE_CAMPUS_POLYGON, KMC_ROAD_EDGES, KMC_ROAD_NODES } from '../data/kmcCampusGeoJson';
 import { estimateWalkMinutes, haversineMeters } from '../hooks/useCampusNavigation';
 
 export interface RouteStep {
@@ -12,6 +12,58 @@ export interface InAppRouteResult {
   walkMinutes: number;
   bearingDeg: number;
   steps: RouteStep[];
+}
+
+export function isPointInsidePolygon(
+  lng: number,
+  lat: number,
+  ring: ReadonlyArray<readonly [number, number]>
+): boolean {
+  let inside = false;
+  for (let i = 0; i < ring.length - 1; i++) {
+    const [x1, y1] = ring[i];
+    const [x2, y2] = ring[i + 1];
+    if ((y1 > lat) !== (y2 > lat) && lng < ((x2 - x1) * (lat - y1)) / (y2 - y1 || 1e-12) + x1) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+export function nearestCampusNodeDistanceMeters(pt: { lat: number; lng: number }): number {
+  let best = Infinity;
+  for (const node of KMC_ROAD_NODES) {
+    const d = haversineMeters(pt, node);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+/**
+ * Returns true only if `pt` lies inside the verified walkable KMC campus boundary
+ * and is within 145m of the connected internal KMC road/walkway network.
+ * Adjacent non-KMC neighborhoods & unlinked campus sections return false.
+ */
+export function isNavigableCampusOrigin(pt: { lat: number; lng: number }): boolean {
+  return (
+    isPointInsidePolygon(pt.lng, pt.lat, KMC_NAVIGABLE_CAMPUS_POLYGON) &&
+    nearestCampusNodeDistanceMeters(pt) <= 145
+  );
+}
+
+/**
+ * Safe navigation entry point: returns null when `from` or `to` lies outside
+ * the navigable KMC campus boundary so external places never draw cross-wall routes.
+ */
+export function computeSafeInAppCampusRoute(
+  from: { lat: number; lng: number },
+  to: { lat: number; lng: number },
+  targetName = 'Destination'
+): InAppRouteResult | null {
+  if (!isNavigableCampusOrigin(from) || !isNavigableCampusOrigin(to)) {
+    return null;
+  }
+  return computeInAppCampusRoute(from, to, targetName);
 }
 
 export function bearingDegrees(

@@ -130,12 +130,17 @@ async function main() {
       await page.waitForSelector('[data-testid="avatar-heading-cone"][data-heading="90"]');
     }
 
-    // Test Walk Mode GPS drop latency, single-scroll pin list, Minimize -> Mini-Bar -> Expand, Overlays & 360px overflow
+    // Test Walk Mode GPS drop latency, auto-clearing label input, single-scroll pin list, Minimize -> Mini-Bar -> Expand, Overlays & 360px overflow
     await page.click('[data-testid="toggle-panel-survey-btn"]');
     await page.waitForSelector('[data-testid="minimize-walk-btn"]');
+    await page.fill('[data-testid="survey-pin-label-input"]', 'Temp Spot #1');
     const gpsDropStart = Date.now();
     await page.click('[data-testid="drop-gps-survey-pin-btn"]');
     await page.waitForSelector('[data-testid="captured-pins-list"]', { timeout: 2500 });
+    const clearedLabelAfterDrop = await page.inputValue('[data-testid="survey-pin-label-input"]');
+    if (clearedLabelAfterDrop !== '') {
+      throw new Error(`Expected survey label input to auto-clear after saving pin, got: "${clearedLabelAfterDrop}"`);
+    }
     const gpsDropElapsedMs = Date.now() - gpsDropStart;
     if (gpsDropElapsedMs > 1500) {
       throw new Error(`Expected fast GPS pin drop (<1500ms), took ${gpsDropElapsedMs}ms`);
@@ -278,6 +283,54 @@ async function main() {
     await page.selectOption('[data-testid="map-nav-target-select"]', firstTargetValue);
     await page.waitForSelector('[data-testid="inapp-turn-banner"]');
     const bannerText = await page.textContent('[data-testid="inapp-turn-banner"]');
+
+    // Verify Skill Center Floor Selector (G / 1F / 2F), interactive inspector, Lift floor jump, signage cue & routing on mobile 360px
+    await page.click('[data-testid="toggle-skillcenter-floors-btn"]');
+    await page.waitForSelector('[data-testid="indoor-floor-selector"]');
+    await page.waitForSelector('[data-testid="indoor-floor-banner"]');
+    if (hasWebglStage) {
+      await page.waitForSelector('[data-testid="indoor-poi-poi-g-lift"]');
+      await page.click('[data-testid="indoor-poi-poi-g-lift"]');
+      await page.waitForSelector('[data-testid="indoor-room-inspector"]:has-text("Working Lift (G)")');
+      await page.click('[data-testid="inspector-jump-floor-2"]');
+      await page.waitForSelector('[data-testid="indoor-floor-banner"]:has-text("2nd Floor (2F)")');
+      await page.click('[data-testid="indoor-poi-poi-2-skilllab"]');
+      await page.waitForSelector('[data-testid="indoor-route-here-btn"]');
+      await page.waitForSelector('[data-testid="inspector-route-options"]');
+      await page.click('[data-testid="indoor-route-here-btn"]');
+      await page.waitForSelector('[data-testid="indoor-signage-cue"]');
+      await page.waitForSelector('[data-testid="indoor-route-options"]');
+      // Verify stairs prioritized before Lift (last option is Lift)
+      const optIds = await page.$$eval('[data-testid^="route-opt-"]', (els) =>
+        els.map((el) => el.getAttribute('data-testid') ?? '')
+      );
+      if (optIds[optIds.length - 1] !== 'route-opt-main-lift' || optIds[0]?.includes('main-lift')) {
+        throw new Error(`Expected stairs prioritized before Lift, got: ${JSON.stringify(optIds)}`);
+      }
+      await page.click('[data-testid="route-opt-stair-fl"]');
+      await page.waitForSelector('[data-testid="route-opt-stair-fr"]');
+      await page.click('[data-testid="map-orbit-toggle-btn"]');
+      await page.click('[data-testid="map-rotate-btn"]');
+      const northActive = await page.getAttribute('[data-testid="map-rotate-btn"]', 'class');
+      if (!northActive?.includes('active')) {
+        throw new Error(`Expected map-rotate-btn to snap North (active), got class=${northActive}`);
+      }
+      await page.click('[data-testid="map-orbit-toggle-btn"]');
+      await page.click('[data-testid="close-indoor-inspector-btn"]');
+    }
+    await page.click('[data-testid="floor-btn-1"]');
+    await page.click('[data-testid="floor-btn-2"]');
+    await page.selectOption('[data-testid="map-nav-target-select"]', 'poi-2-lec4');
+    await page.waitForSelector('[data-testid="indoor-signage-cue"]');
+    await page.waitForSelector('[data-testid="indoor-route-options"]');
+    const indoorOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth
+    );
+    if (indoorOverflow > 0) {
+      throw new Error(`Mobile 360px overflow with Indoor Floor Selector active: +${indoorOverflow}px`);
+    }
+    await page.click('[data-testid="toggle-skillcenter-floors-btn"]');
+    await page.selectOption('[data-testid="map-nav-target-select"]', firstTargetValue);
     if (!bannerText || !bannerText.includes('Total:')) {
       throw new Error(`Expected distance summary in turn banner, got: ${bannerText}`);
     }
@@ -506,7 +559,61 @@ async function main() {
     await page.click('[data-testid="delegate-stamp-code-btn"]');
     await page.waitForSelector('text=Unlocked stamp "Campus Explorer"!');
 
-    // 10. Verify Copyright & MIT License appears ONLY on Login pages (with LinkedIn href) and nowhere else
+    // 10. Verify KMC Main Building Ground Floor Only Cutaway, 8-Courtyard Open Slab, & Screenshot
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.goto(`${baseUrl}/KRITI_DEMO_ANANYA`, { waitUntil: 'networkidle' });
+    await page.click('[data-testid="open-campus-map-btn"]');
+    await page.waitForSelector('[data-testid="kmc-campus-map"]');
+    await page.click('[data-testid="map-zoom-out-btn"]');
+    await page.click('[data-testid="map-zoom-out-btn"]');
+    await page.waitForTimeout(600);
+    await page.screenshot({
+      path: '/home/drover/.gemini/antigravity/brain/9ac31e33-8247-4ec1-9978-e9668f43cb57/scratch/e2e-campus-31deg-overview.png',
+    });
+    await page.selectOption('[data-testid="map-nav-target-select"]', 'poi-mb-phys-hall');
+    await page.waitForSelector('[data-testid="indoor-floor-banner"]');
+    const mainBldgBannerText = await page.textContent('[data-testid="indoor-floor-banner"]');
+    if (!mainBldgBannerText?.includes('Main Building') || !mainBldgBannerText?.includes('(G)')) {
+      throw new Error(`Expected Main Building Ground Floor banner, got: ${mainBldgBannerText}`);
+    }
+    const floorBtnsCount = await page.locator('[data-testid="indoor-floor-selector"] button').count();
+    if (floorBtnsCount !== 1) {
+      throw new Error(`Expected Ground Floor Only (1 button) for Main Building, got ${floorBtnsCount}`);
+    }
+    await page.waitForSelector('[data-testid="indoor-poi-poi-mb-vrdl"]');
+    await page.waitForSelector('[data-testid="indoor-poi-poi-mb-phys-hall"]');
+    await page.waitForTimeout(700);
+    await page.screenshot({
+      path: '/home/drover/.gemini/antigravity/brain/9ac31e33-8247-4ec1-9978-e9668f43cb57/scratch/e2e-mainbldg-ground-cutaway.png',
+    });
+
+    // Switch quickly to Skill Center from cutaway banner & confirm 3 floors return
+    await page.click('[data-testid="switch-indoor-skill-center-btn"]');
+    const scBtnsCount = await page.locator('[data-testid="indoor-floor-selector"] button').count();
+    if (scBtnsCount !== 3) {
+      throw new Error(`Expected 3 floors (2F/1F/G) when switching to Skill Center, got ${scBtnsCount}`);
+    }
+
+    // Switch to Sports Auditorium (G Only), select Stage, & confirm Main Entrance is preferred first
+    await page.click('[data-testid="switch-indoor-sports-aud-btn"]');
+    await page.waitForSelector('[data-testid="indoor-poi-poi-sa-main-entry"]');
+    await page.waitForSelector('[data-testid="indoor-poi-poi-sa-stage"]');
+    const audBannerText = await page.textContent('[data-testid="indoor-floor-banner"]');
+    if (!audBannerText?.includes('Sports Auditorium') || !audBannerText?.includes('(G)')) {
+      throw new Error(`Expected Sports Auditorium Ground Floor banner, got: ${audBannerText}`);
+    }
+    const audFloorBtns = await page.locator('[data-testid="indoor-floor-selector"] button').count();
+    if (audFloorBtns !== 1) {
+      throw new Error(`Expected Ground Floor Only (1 button) for Sports Auditorium, got ${audFloorBtns}`);
+    }
+    await page.selectOption('[data-testid="map-nav-target-select"]', 'poi-sa-stage');
+    await page.waitForSelector('[data-testid="route-opt-main-entrance"]');
+    await page.waitForTimeout(500);
+    await page.screenshot({
+      path: '/home/drover/.gemini/antigravity/brain/9ac31e33-8247-4ec1-9978-e9668f43cb57/scratch/e2e-sports-auditorium-cutaway.png',
+    });
+
+    // 11. Verify Copyright & MIT License appears ONLY on Login pages (with LinkedIn href) and nowhere else
     const delegateBody = await page.textContent('body');
     if (delegateBody?.includes('Deekshith Vodela') || delegateBody?.includes('MIT License')) {
       throw new Error('Copyright notice must NOT appear on Delegate Pass');

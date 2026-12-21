@@ -1,6 +1,23 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MapLocation } from '../types/domain';
-import { bearingDegrees, computeInAppCampusRoute } from '../utils/campusRouter';
+import {
+  ALL_INDOOR_DESTINATIONS,
+  type IndoorBuildingId,
+  type IndoorFloorId,
+  type IndoorRoomPoi,
+} from '../data/kmcIndoorVenues';
+import {
+  KMC_NAVIGABLE_CAMPUS_POLYGON,
+  KMC_VISUAL_CAMPUS_POLYGON,
+} from '../data/kmcCampusGeoJson';
+import {
+  bearingDegrees,
+  computeSafeInAppCampusRoute,
+  isNavigableCampusOrigin,
+  isPointInsidePolygon,
+  type InAppRouteResult,
+} from '../utils/campusRouter';
+import { computeHybridIndoorRouteOptions, type HybridIndoorRouteResult } from '../utils/indoorRouter';
 
 export type MapViewMode = 'pokemon_nav' | 'zoomed_overview';
 export type GpsQuality = 'good' | 'weak' | 'unknown';
@@ -19,19 +36,18 @@ export interface RawGpsSample {
 }
 
 export const KMC_CAMPUS_BOUNDS = {
-  minLat: 17.9958,
-  maxLat: 18.0052,
-  minLng: 79.5862,
-  maxLng: 79.5954,
+  minLat: 17.9943,
+  maxLat: 18.0055,
+  minLng: 79.5855,
+  maxLng: 79.5973,
 } as const;
 
 export function isInsideKmcCampus(lat: number, lng: number): boolean {
-  return (
-    lat >= KMC_CAMPUS_BOUNDS.minLat &&
-    lat <= KMC_CAMPUS_BOUNDS.maxLat &&
-    lng >= KMC_CAMPUS_BOUNDS.minLng &&
-    lng <= KMC_CAMPUS_BOUNDS.maxLng
-  );
+  return isPointInsidePolygon(lng, lat, KMC_NAVIGABLE_CAMPUS_POLYGON);
+}
+
+export function isInsideVisualKmcCampus(lat: number, lng: number): boolean {
+  return isPointInsidePolygon(lng, lat, KMC_VISUAL_CAMPUS_POLYGON);
 }
 
 export interface DelegatePosition {
@@ -39,6 +55,7 @@ export interface DelegatePosition {
   lng: number;
   source:
     | 'gps_on_campus'
+    | 'gps_adjacent_outside'
     | 'gps_off_campus_preview'
     | 'gps_coarse_approximate'
     | 'manual_anchor'
@@ -105,6 +122,13 @@ export function classifyGpsPosition(
     };
   }
   if (manualAnchorPos) {
+    if (!isInsideKmcCampus(manualAnchorPos.lat, manualAnchorPos.lng)) {
+      return {
+        lat: manualAnchorPos.lat,
+        lng: manualAnchorPos.lng,
+        source: 'gps_adjacent_outside',
+      };
+    }
     return {
       lat: manualAnchorPos.lat,
       lng: manualAnchorPos.lng,
@@ -146,6 +170,15 @@ export function classifyGpsPosition(
   }
 
   if (!isInsideKmcCampus(rawGps.lat, rawGps.lng)) {
+    const distKm = haversineMeters(rawGps, campusAnchor) / 1000;
+    if (distKm <= 1.5) {
+      return {
+        lat: rawGps.lat,
+        lng: rawGps.lng,
+        source: 'gps_adjacent_outside',
+        accuracyMeters: rawGps.acc,
+      };
+    }
     return {
       lat: campusGateFallback.lat,
       lng: campusGateFallback.lng,
@@ -299,6 +332,9 @@ function mapGeolocationErrorCode(err: GeolocationPositionError): {
 export function useCampusNavigation(locations: MapLocation[]) {
   const [viewMode, setViewMode] = useState<MapViewMode>('pokemon_nav');
   const [targetId, setTargetId] = useState<string | null>(null);
+  const [selectedIndoorRouteId, setSelectedIndoorRouteId] = useState<string | null>(null);
+  const [activeIndoorBuildingId, setActiveIndoorBuildingId] = useState<IndoorBuildingId | null>(null);
+  const [activeIndoorFloor, setActiveIndoorFloor] = useState<IndoorFloorId | null>(null);
   const [rawGps, setRawGps] = useState<RawGpsSample | null>(null);
   const rawGpsRef = useRef<RawGpsSample | null>(null);
   const [simulatedPos, setSimulatedPos] = useState<{ lat: number; lng: number } | null>(null);
@@ -341,7 +377,7 @@ export function useCampusNavigation(locations: MapLocation[]) {
   }, [locations]);
 
   const campusGateFallback = useMemo(
-    () => ({ lat: 17.99876, lng: 79.58955 }),
+    () => ({ lat: 17.99742, lng: 79.58867 }),
     []
   );
 
@@ -666,19 +702,98 @@ export function useCampusNavigation(locations: MapLocation[]) {
     return Number((haversineMeters(rawGps, campusAnchor) / 1000).toFixed(1));
   }, [rawGps, campusAnchor]);
 
-  const activeTarget = useMemo(
-    () => locations.find((l) => l.id === targetId) ?? null,
-    [locations, targetId]
+  const activeIndoorRoom: IndoorRoomPoi | null = useMemo(
+    () => ALL_INDOOR_DESTINATIONS.find((r) => r.id === targetId) ?? null,
+    [targetId]
   );
 
-  const inAppRoute = useMemo(() => {
+  const selectTargetId = useCallback((nextId: string | null, preferredRouteId: string | null = null) => {
+    setTargetId(nextId);
+    setSelectedIndoorRouteId(preferredRouteId);
+    if (!nextId) return;
+    const room = ALL_INDOOR_DESTINATIONS.find((r) => r.id === nextId);
+    if (room) {
+      setActiveIndoorBuildingId(room.buildingId);
+      setActiveIndoorFloor(room.floor);
+    }
+  }, []);
+
+  const activeTarget = useMemo(() => {
+    const outdoor = locations.find((l) => l.id === targetId) ?? null;
+    if (outdoor) return outdoor;
+    if (!activeIndoorRoom) return null;
+    return {
+      id: activeIndoorRoom.id,
+      category_id:
+        activeIndoorRoom.buildingId === 'kmc-main-bldg'
+          ? 'indoor-main-bldg'
+          : activeIndoorRoom.buildingId === 'kmc-sports-auditorium'
+          ? 'indoor-sports-auditorium'
+          : 'indoor-skill-center',
+      name: activeIndoorRoom.name,
+      subtitle: activeIndoorRoom.signageCue,
+      description: activeIndoorRoom.signageCue,
+      schedule_info: activeIndoorRoom.floor === 0 ? 'Ground Floor' : `${activeIndoorRoom.floor}F`,
+      latitude: activeIndoorRoom.lat,
+      longitude: activeIndoorRoom.lng,
+      custom_icon_url: null,
+      is_hotspot: false,
+      hotspot_badge_text: '',
+      is_verified_coordinate: true,
+      is_active: true,
+    } satisfies MapLocation;
+  }, [locations, targetId, activeIndoorRoom]);
+
+  const hybridIndoorRouteOptions: HybridIndoorRouteResult[] = useMemo(() => {
+    if (!activeIndoorRoom) return [];
+    if (
+      delegatePosition.source === 'gps_adjacent_outside' ||
+      (!isNavigableCampusOrigin(delegatePosition) && delegatePosition.source !== 'simulated_walk')
+    ) {
+      return [];
+    }
+    // Start ground-level indoors (0) so previewing upper floors [2F/1F] keeps route steps anchored at Entrance -> Lift/Stairs
+    return computeHybridIndoorRouteOptions(delegatePosition, activeIndoorRoom, 0);
+  }, [activeIndoorRoom, delegatePosition]);
+
+  const hybridIndoorRoute: HybridIndoorRouteResult | null = useMemo(() => {
+    if (hybridIndoorRouteOptions.length === 0) return null;
+    if (selectedIndoorRouteId) {
+      const chosen = hybridIndoorRouteOptions.find((r) => r.optionId === selectedIndoorRouteId);
+      if (chosen) return chosen;
+    }
+    return hybridIndoorRouteOptions[0];
+  }, [hybridIndoorRouteOptions, selectedIndoorRouteId]);
+
+  const inAppRoute: InAppRouteResult | null = useMemo(() => {
     if (!activeTarget) return null;
-    return computeInAppCampusRoute(
+    if (delegatePosition.source === 'gps_adjacent_outside') return null;
+    if (hybridIndoorRoute) {
+      return {
+        path: hybridIndoorRoute.outdoorPath,
+        totalMeters: hybridIndoorRoute.totalMeters,
+        walkMinutes: hybridIndoorRoute.walkMinutes,
+        bearingDeg: hybridIndoorRoute.bearingDeg,
+        steps: hybridIndoorRoute.steps,
+      };
+    }
+    if (activeIndoorRoom && hybridIndoorRouteOptions.length === 0) {
+      return null;
+    }
+    return computeSafeInAppCampusRoute(
       delegatePosition,
       { lat: activeTarget.latitude, lng: activeTarget.longitude },
       activeTarget.name
     );
-  }, [activeTarget, delegatePosition]);
+  }, [activeTarget, activeIndoorRoom, hybridIndoorRoute, hybridIndoorRouteOptions.length, delegatePosition]);
+
+  const navigationBlockedReason = useMemo(() => {
+    if (!activeTarget || inAppRoute) return null;
+    if (delegatePosition.source === 'gps_adjacent_outside' || !isNavigableCampusOrigin(delegatePosition)) {
+      return 'Outside navigable KMC campus — no walking route into campus from here';
+    }
+    return 'Destination is outside KMC navigable walkways — no direct campus route';
+  }, [activeTarget, inAppRoute, delegatePosition]);
 
   const navMetrics = useMemo(() => {
     if (!activeTarget || !inAppRoute) return null;
@@ -691,9 +806,19 @@ export function useCampusNavigation(locations: MapLocation[]) {
   }, [activeTarget, inAppRoute]);
 
   const stepWalkAlongRoute = useCallback(() => {
-    if (!inAppRoute || inAppRoute.path.length < 2) return;
-    const nextNode = inAppRoute.path[1];
-    const curr = inAppRoute.path[0];
+    const indoorActivePath =
+      hybridIndoorRoute && activeIndoorFloor !== null
+        ? hybridIndoorRoute.floorPaths[activeIndoorFloor][0] ?? []
+        : [];
+    const path =
+      inAppRoute && inAppRoute.path.length >= 2
+        ? inAppRoute.path
+        : indoorActivePath.length >= 2
+        ? indoorActivePath
+        : null;
+    if (!path || path.length < 2) return;
+    const nextNode = path[1];
+    const curr = path[0];
     setSimulatedHeadingDeg(Math.round(bearingDegrees(curr, nextNode)));
     const dist = haversineMeters(curr, nextNode);
     if (dist <= 28) {
@@ -705,7 +830,7 @@ export function useCampusNavigation(locations: MapLocation[]) {
         lng: curr.lng + (nextNode.lng - curr.lng) * ratio,
       });
     }
-  }, [inAppRoute]);
+  }, [inAppRoute, hybridIndoorRoute, activeIndoorFloor]);
 
   const projectToOverview = useCallback(
     (lat: number, lng: number) => projectLatLngToPercent(lat, lng, bounds),
@@ -737,7 +862,15 @@ export function useCampusNavigation(locations: MapLocation[]) {
     viewMode,
     setViewMode,
     activeTarget,
-    setTargetId,
+    activeIndoorRoom,
+    activeIndoorBuildingId,
+    setActiveIndoorBuildingId,
+    activeIndoorFloor,
+    setActiveIndoorFloor,
+    hybridIndoorRouteOptions,
+    hybridIndoorRoute,
+    setSelectedIndoorRouteId,
+    setTargetId: selectTargetId,
     rawGps,
     delegatePosition,
     gpsFixMethod,
@@ -757,6 +890,7 @@ export function useCampusNavigation(locations: MapLocation[]) {
     isArrived,
     refreshGps,
     inAppRoute,
+    navigationBlockedReason,
     navMetrics,
     stepWalkAlongRoute,
     campusAnchor,

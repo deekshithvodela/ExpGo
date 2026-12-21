@@ -10,7 +10,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 
 setWorkerUrl(maplibreWorkerUrl);
 import { APIProvider, Map as GoogleMap, Marker, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Footprints, Layers, MapPin, Minus, Navigation2, Plus, RefreshCw, Rotate3d, X } from 'lucide-react';
+import { Building2, Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Footprints, Layers, MapPin, Minus, Navigation2, Plus, RefreshCw, Rotate3d, RotateCw, X } from 'lucide-react';
 import type { MapCategory, MapLocation } from '../types/domain';
 import {
   MAX_VALID_CAMPUS_GPS_ACCURACY_M,
@@ -21,9 +21,31 @@ import {
   type RawGpsSample,
 } from '../hooks/useCampusNavigation';
 import type { InAppRouteResult } from '../utils/campusRouter';
+import { type HybridIndoorRouteResult, computeHybridIndoorRouteOptions } from '../utils/indoorRouter';
 import {
+  ALL_INDOOR_DESTINATIONS,
+  ALL_INDOOR_ROOM_POIS,
+  FLOOR_ELEVATION_CONFIG,
+  INDOOR_BUILDINGS,
+  MAIN_BLDG_DESTINATIONS,
+  SKILL_CENTER_DESTINATIONS,
+  SPORTS_AUDITORIUM_DESTINATIONS,
+  buildFloorStairStepsPolygons,
+  buildVerticalRouteExtrusions,
+  extrudeLngLatPathToPolygons,
+  type IndoorBuildingId,
+  type IndoorFloorId,
+  type IndoorRoomPoi,
+} from '../data/kmcIndoorVenues';
+import {
+  KMC_BUILDING_LABELS_GEOJSON,
   KMC_CAMPUS_BUILDINGS_GEOJSON,
   KMC_CAMPUS_ROADS_GEOJSON,
+  KMC_CAMPUS_SIGNAGE_GEOJSON,
+  KMC_CAMPUS_TREES_META,
+  KMC_CAMPUS_TREE_CANOPIES_LOWER_GEOJSON,
+  KMC_CAMPUS_TREE_CANOPIES_UPPER_GEOJSON,
+  KMC_CAMPUS_TREE_TRUNKS_GEOJSON,
   KMC_CAMPUS_TURF_GEOJSON,
 } from '../data/kmcCampusGeoJson';
 
@@ -61,8 +83,10 @@ interface KmcCampusMapProps {
 
 const KMC_QUERY = 'Kakatiya Medical College, Warangal, Telangana, India';
 
+const DEFAULT_CAMPUS_BEARING_DEG = 31;
+
 const DEFAULT_INDOOR_ANCHOR_SPOTS = [
-  { lat: 17.99876, lng: 79.58955, label: 'KMC Main Gate' },
+  { lat: 17.99742, lng: 79.58867, label: 'KMC Main Gate' },
   { lat: 18.00095, lng: 79.59088, label: 'Academic Block' },
   { lat: 18.00222, lng: 79.59153, label: 'Kakatiya Auditorium' },
   { lat: 18.00228, lng: 79.59122, label: 'KMC Skill Center' },
@@ -71,16 +95,16 @@ const DEFAULT_INDOOR_ANCHOR_SPOTS = [
 
 function createHeadingArrowSvg(colorHex: string): string {
   const gradId = colorHex === '#d83a2f' ? 'kmcConeRed' : 'kmcConeAmber';
-  return `<svg width="92" height="92" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;pointer-events:none;">
+  return `<svg width="100%" height="100%" viewBox="0 0 92 92" fill="none" xmlns="http://www.w3.org/2000/svg" style="display:block;pointer-events:none;">
     <defs>
-      <radialGradient id="${gradId}" cx="46" cy="46" r="42" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stop-color="${colorHex}" stop-opacity="0.52" />
+      <radialGradient id="${gradId}" cx="46" cy="46" r="40" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="${colorHex}" stop-opacity="0.55" />
         <stop offset="68%" stop-color="${colorHex}" stop-opacity="0.22" />
         <stop offset="100%" stop-color="${colorHex}" stop-opacity="0" />
       </radialGradient>
     </defs>
-    <path d="M46 46 L24 9 A42 42 0 0 1 68 9 Z" fill="url(#${gradId})" />
-    <path d="M46 17 L39.5 29.5 L46 26.8 L52.5 29.5 Z" fill="#f6f2e9" stroke="#161615" stroke-width="1.3" stroke-linejoin="round" />
+    <path d="M46 46 L23 9 A40 40 0 0 1 69 9 Z" fill="url(#${gradId})" />
+    <path d="M46 19 L40.5 29.5 L46 27.2 L51.5 29.5 Z" fill="#f6f2e9" stroke="#161615" stroke-width="1.2" stroke-linejoin="round" />
   </svg>`;
 }
 
@@ -316,6 +340,8 @@ function MapLibre3DStage({
   inAppRoute,
   tilt67,
   headingDeg,
+  headingCommandNonce = 0,
+  orbitRotateMode = false,
   zoomLevel,
   zoomCommandNonce,
   recenterNonce,
@@ -327,6 +353,13 @@ function MapLibre3DStage({
   showBlockIds = false,
   surveyWaypoints = [],
   surveyPins = [],
+  activeIndoorBuildingId = null,
+  activeIndoorFloor = null,
+  hybridIndoorRoute = null,
+  focusSkillCenterNonce = 0,
+  inspectedIndoorRoomId = null,
+  onSelectIndoorRoom,
+  onInspectSkillCenter,
   onSelectLocation,
   onWebGlError,
 }: {
@@ -339,6 +372,8 @@ function MapLibre3DStage({
   inAppRoute: InAppRouteResult | null;
   tilt67: boolean;
   headingDeg: number;
+  headingCommandNonce?: number;
+  orbitRotateMode?: boolean;
   zoomLevel: number;
   zoomCommandNonce: number;
   recenterNonce: number;
@@ -350,12 +385,37 @@ function MapLibre3DStage({
   showBlockIds?: boolean;
   surveyWaypoints?: Array<{ lat: number; lng: number }>;
   surveyPins?: SurveyOverlayPin[];
+  activeIndoorBuildingId?: IndoorBuildingId | null;
+  activeIndoorFloor?: IndoorFloorId | null;
+  hybridIndoorRoute?: HybridIndoorRouteResult | null;
+  focusSkillCenterNonce?: number;
+  inspectedIndoorRoomId?: string | null;
+  onSelectIndoorRoom?: (room: IndoorRoomPoi) => void;
+  onInspectSkillCenter?: (buildingId: IndoorBuildingId) => void;
   onSelectLocation: (loc: MapLocation) => void;
   onWebGlError: () => void;
 }) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
+  const mapStyleReadyRef = useRef(false);
+  const latestSyncRouteRef = useRef<() => void>(() => {});
+  const latestSyncIndoorRef = useRef<() => void>(() => {});
+  const syncMarkerAltitudesRef = useRef<() => void>(() => {});
   const markersRef = useRef<MapLibreMarker[]>([]);
+  const indoorMarkersRef = useRef<
+    Array<{
+      marker: MapLibreMarker;
+      floorBaseM: number;
+      btn: HTMLButtonElement;
+      shortLabel: string;
+      lng: number;
+      lat: number;
+      priority: number;
+      collapsible: boolean;
+      badgeColor: string;
+      isHighlighted: boolean;
+    }>
+  >([]);
   const avatarMarkerRef = useRef<MapLibreMarker | null>(null);
   const headingMarkerRef = useRef<MapLibreMarker | null>(null);
   const pickHandlerRef = useRef(onPickCoords);
@@ -364,13 +424,25 @@ function MapLibre3DStage({
   onWebGlErrorRef.current = onWebGlError;
   const onSelectLocationRef = useRef(onSelectLocation);
   onSelectLocationRef.current = onSelectLocation;
+  const onSelectIndoorRoomRef = useRef(onSelectIndoorRoom);
+  onSelectIndoorRoomRef.current = onSelectIndoorRoom;
+  const onInspectSkillCenterRef = useRef(onInspectSkillCenter);
+  onInspectSkillCenterRef.current = onInspectSkillCenter;
+  const activeIndoorBuildingIdRef = useRef(activeIndoorBuildingId);
+  activeIndoorBuildingIdRef.current = activeIndoorBuildingId;
   const onUserPanMapRef = useRef(onUserPanMap);
   onUserPanMapRef.current = onUserPanMap;
   const pickerModeRef = useRef(pickerMode);
   pickerModeRef.current = pickerMode;
+  const orbitRotateRef = useRef(orbitRotateMode);
+  orbitRotateRef.current = orbitRotateMode;
   const lastRecenterNonceRef = useRef(recenterNonce);
   const lastTargetIdRef = useRef(activeTarget?.id ?? null);
   const lastZoomNonceRef = useRef(zoomCommandNonce);
+  const lastTiltRef = useRef(tilt67);
+  const lastHeadingRef = useRef(headingDeg);
+  const lastHeadingNonceRef = useRef(headingCommandNonce);
+  const lastFocusSkillCenterNonceRef = useRef(focusSkillCenterNonce);
 
   useEffect(() => {
     const el = containerRef.current;
@@ -385,11 +457,15 @@ function MapLibre3DStage({
         minZoom: 15.8,
         maxZoom: 20.5,
         maxBounds: [
-          [79.5855, 17.9955],
-          [79.5960, 18.0055],
+          [79.5848, 17.9936],
+          [79.5980, 18.0062],
         ],
         pitch: tilt67 ? 65 : 0,
         bearing: headingDeg,
+        dragRotate: true,
+        touchZoomRotate: true,
+        pitchWithRotate: true,
+        boxZoom: false,
         attributionControl: false,
         style: {
           version: 8,
@@ -397,11 +473,47 @@ function MapLibre3DStage({
             'kmc-turf': { type: 'geojson', data: KMC_CAMPUS_TURF_GEOJSON },
             'kmc-roads': { type: 'geojson', data: KMC_CAMPUS_ROADS_GEOJSON },
             'kmc-buildings': { type: 'geojson', data: KMC_CAMPUS_BUILDINGS_GEOJSON },
+            'kmc-signage': { type: 'geojson', data: KMC_CAMPUS_SIGNAGE_GEOJSON },
+            'kmc-tree-trunks': { type: 'geojson', data: KMC_CAMPUS_TREE_TRUNKS_GEOJSON },
+            'kmc-tree-canopies-lower': { type: 'geojson', data: KMC_CAMPUS_TREE_CANOPIES_LOWER_GEOJSON },
+            'kmc-tree-canopies-upper': { type: 'geojson', data: KMC_CAMPUS_TREE_CANOPIES_UPPER_GEOJSON },
             'kmc-route': {
               type: 'geojson',
               data: { type: 'FeatureCollection', features: [] },
             },
             'kmc-survey-trail': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-subfloors': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-slab': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-rooms': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-stairs': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-walls': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-corridors': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-barriers': {
+              type: 'geojson',
+              data: { type: 'FeatureCollection', features: [] },
+            },
+            'kmc-indoor-route': {
               type: 'geojson',
               data: { type: 'FeatureCollection', features: [] },
             },
@@ -416,29 +528,48 @@ function MapLibre3DStage({
               id: 'turf-fill',
               type: 'fill',
               source: 'kmc-turf',
-              paint: { 'fill-color': '#181e19', 'fill-opacity': 0.9 },
+              paint: {
+                'fill-color': [
+                  'match',
+                  ['get', 'kind'],
+                  'fountain',
+                  '#226ca6',
+                  'cricket_oval',
+                  '#4a4332',
+                  'park',
+                  '#203323',
+                  '#181e19',
+                ],
+                'fill-opacity': 0.92,
+              },
             },
             {
               id: 'roads-casing',
               type: 'line',
               source: 'kmc-roads',
               layout: { 'line-cap': 'round', 'line-join': 'round' },
-              paint: { 'line-color': '#2c2b28', 'line-width': 18 },
+              paint: {
+                'line-color': '#1f2227',
+                'line-width': ['case', ['==', ['get', 'kind'], 'footway'], 8.5, 17.5],
+              },
             },
             {
               id: 'roads-core',
               type: 'line',
               source: 'kmc-roads',
               layout: { 'line-cap': 'round', 'line-join': 'round' },
-              paint: { 'line-color': '#42403a', 'line-width': 11 },
+              paint: {
+                'line-color': ['case', ['==', ['get', 'kind'], 'footway'], '#787d85', '#535861'],
+                'line-width': ['case', ['==', ['get', 'kind'], 'footway'], 5.5, 11],
+              },
             },
             {
               id: 'roads-centerline',
               type: 'line',
               source: 'kmc-roads',
               paint: {
-                'line-color': '#747168',
-                'line-width': 1.5,
+                'line-color': '#c7c2b6',
+                'line-width': ['case', ['==', ['get', 'kind'], 'footway'], 0, 1.5],
                 'line-dasharray': [2, 2],
               },
             },
@@ -449,8 +580,154 @@ function MapLibre3DStage({
               paint: {
                 'fill-extrusion-color': ['get', 'color'],
                 'fill-extrusion-height': ['get', 'height'],
-                'fill-extrusion-base': 0,
+                'fill-extrusion-base': ['coalesce', ['get', 'base'], 0],
                 'fill-extrusion-opacity': 0.92,
+              },
+            },
+            {
+              id: 'signage-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-signage',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-opacity': 0.98,
+              },
+            },
+            {
+              id: 'indoor-subfloors-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-subfloors',
+              paint: {
+                'fill-extrusion-color': '#bfb4a1',
+                'fill-extrusion-base': 0,
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.72,
+              },
+            },
+            {
+              id: 'indoor-slab-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-slab',
+              paint: {
+                'fill-extrusion-color': '#232529',
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.97,
+              },
+            },
+            {
+              id: 'indoor-rooms-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-rooms',
+              paint: {
+                'fill-extrusion-color': [
+                  'case',
+                  ['boolean', ['get', 'selected'], false],
+                  '#9e2e26',
+                  ['get', 'fillColor'],
+                ],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': ['case', ['boolean', ['get', 'selected'], false], 0.96, 0.88],
+              },
+            },
+            {
+              id: 'indoor-stairs-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-stairs',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.94,
+              },
+            },
+            {
+              id: 'indoor-corridors-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-corridors',
+              paint: {
+                'fill-extrusion-color': '#52565f',
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.9,
+              },
+            },
+            {
+              id: 'indoor-barriers-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-barriers',
+              paint: {
+                'fill-extrusion-color': '#d83a2f',
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.92,
+              },
+            },
+            {
+              id: 'indoor-walls-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-walls',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.95,
+              },
+            },
+            {
+              id: 'indoor-route-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-indoor-route',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-opacity': 0.96,
+              },
+            },
+            {
+              id: 'tree-canopy-shadow',
+              type: 'fill',
+              source: 'kmc-tree-canopies-lower',
+              paint: {
+                'fill-color': '#0b110c',
+                'fill-opacity': 0.72,
+              },
+            },
+            {
+              id: 'tree-trunks-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-tree-trunks',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-opacity': 0.96,
+              },
+            },
+            {
+              id: 'tree-canopies-lower-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-tree-canopies-lower',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-opacity': 0.95,
+              },
+            },
+            {
+              id: 'tree-canopies-upper-3d',
+              type: 'fill-extrusion',
+              source: 'kmc-tree-canopies-upper',
+              paint: {
+                'fill-extrusion-color': ['get', 'color'],
+                'fill-extrusion-height': ['get', 'height'],
+                'fill-extrusion-base': ['get', 'base'],
+                'fill-extrusion-opacity': 0.96,
               },
             },
             {
@@ -493,11 +770,143 @@ function MapLibre3DStage({
       return;
     }
 
+    map.on('load', () => {
+      mapStyleReadyRef.current = true;
+      latestSyncRouteRef.current();
+      latestSyncIndoorRef.current();
+    });
+
     map.on('click', (ev) => {
       if (pickerModeRef.current && pickHandlerRef.current) {
         pickHandlerRef.current(ev.lngLat.lat, ev.lngLat.lng);
       }
     });
+
+    map.on('click', 'buildings-3d', (ev) => {
+      if (pickerModeRef.current) return;
+      const feat = ev.features?.[0];
+      const name = feat?.properties?.name as string | undefined;
+      if (name === 'KMC Skill Center') {
+        onInspectSkillCenterRef.current?.('kmc-skill-center');
+      } else if (name === 'Kakatiya Medical College Main Bldg') {
+        onInspectSkillCenterRef.current?.('kmc-main-bldg');
+      } else if (name === 'Sports Auditorium') {
+        onInspectSkillCenterRef.current?.('kmc-sports-auditorium');
+      }
+    });
+
+    map.on('click', 'indoor-rooms-3d', (ev) => {
+      if (pickerModeRef.current) return;
+      const poiId = ev.features?.[0]?.properties?.id as string | undefined;
+      if (!poiId) return;
+      const poi = ALL_INDOOR_ROOM_POIS.find((p) => p.id === poiId);
+      if (poi) {
+        onSelectIndoorRoomRef.current?.(poi);
+      }
+    });
+
+    map.on('mousemove', 'buildings-3d', (ev) => {
+      if (pickerModeRef.current) return;
+      const name = ev.features?.[0]?.properties?.name as string | undefined;
+      const isInteractiveIndoor =
+        name === 'KMC Skill Center' ||
+        name === 'Kakatiya Medical College Main Bldg' ||
+        name === 'Sports Auditorium';
+      map.getCanvas().style.cursor = isInteractiveIndoor ? 'pointer' : orbitRotateRef.current ? 'grab' : '';
+    });
+
+    map.on('mouseleave', 'buildings-3d', () => {
+      map.getCanvas().style.cursor = orbitRotateRef.current ? 'grab' : '';
+    });
+
+    map.on('mouseenter', 'indoor-rooms-3d', () => {
+      if (!pickerModeRef.current) map.getCanvas().style.cursor = 'pointer';
+    });
+
+    map.on('mouseleave', 'indoor-rooms-3d', () => {
+      map.getCanvas().style.cursor = orbitRotateRef.current ? 'grab' : '';
+    });
+
+    // Keep elevated indoor POI pills locked to true floor height & collapse colliding pills smoothly on dense wings
+    const syncMarkerAltitudes = () => {
+      const pitchRad = (map.getPitch() * Math.PI) / 180;
+      const zoom = map.getZoom();
+      const pxPerM = (512 * Math.pow(2, zoom)) / (40075016.686 * Math.cos((18.0 * Math.PI) / 180));
+      const placedBoxes: Array<{ l: number; r: number; t: number; b: number }> = [];
+      const sorted = [...indoorMarkersRef.current].sort((a, b) => b.priority - a.priority);
+
+      for (const entry of sorted) {
+        const yShift = entry.floorBaseM > 0 ? -Math.round(entry.floorBaseM * pxPerM * Math.sin(pitchRad)) : 0;
+        entry.marker.setOffset([0, yShift]);
+
+        if (!entry.collapsible) continue;
+        const proj = map.project([entry.lng, entry.lat]);
+        const cx = proj.x;
+        const cy = proj.y + yShift;
+        const estW = Math.max(44, entry.shortLabel.length * 5.8 + 12);
+        const estH = 18;
+        const overlaps =
+          !entry.isHighlighted &&
+          placedBoxes.some(
+            (b) => !(cx + estW / 2 < b.l || cx - estW / 2 > b.r || cy + estH / 2 < b.t || cy - estH / 2 > b.b)
+          );
+
+        if (overlaps) {
+          entry.btn.textContent = '';
+          entry.btn.style.width = '9px';
+          entry.btn.style.height = '9px';
+          entry.btn.style.padding = '0';
+          entry.btn.style.borderRadius = '50%';
+          entry.btn.style.background = entry.badgeColor;
+        } else {
+          entry.btn.textContent = entry.shortLabel;
+          entry.btn.style.width = '';
+          entry.btn.style.height = '';
+          entry.btn.style.padding = '1px 4px';
+          entry.btn.style.borderRadius = '4px';
+          entry.btn.style.background = entry.isHighlighted ? '#d83a2f' : 'rgba(20, 20, 19, 0.94)';
+          placedBoxes.push({ l: cx - estW / 2 - 2, r: cx + estW / 2 + 2, t: cy - estH / 2 - 2, b: cy + estH / 2 + 2 });
+        }
+      }
+    };
+    syncMarkerAltitudesRef.current = syncMarkerAltitudes;
+    map.on('move', syncMarkerAltitudes);
+
+    // Suppress canvas contextmenu so PC Right-Click+Drag rotates smoothly, plus enable Orbit / Shift+Left-Drag rotate
+    const preventContextMenu = (ev: MouseEvent) => ev.preventDefault();
+    el.addEventListener('contextmenu', preventContextMenu);
+
+    let orbitDragState: { startX: number; startY: number; startBearing: number; startPitch: number } | null = null;
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.button === 0 && (orbitRotateRef.current || ev.shiftKey)) {
+        ev.preventDefault();
+        map.dragPan.disable();
+        orbitDragState = {
+          startX: ev.clientX,
+          startY: ev.clientY,
+          startBearing: map.getBearing(),
+          startPitch: map.getPitch(),
+        };
+      }
+    };
+    const onPointerMove = (ev: PointerEvent) => {
+      if (!orbitDragState) return;
+      const dx = ev.clientX - orbitDragState.startX;
+      const dy = ev.clientY - orbitDragState.startY;
+      const nextBearing = orbitDragState.startBearing + dx * 0.45;
+      const nextPitch = Math.max(0, Math.min(72, orbitDragState.startPitch - dy * 0.35));
+      map.jumpTo({ bearing: nextBearing, pitch: nextPitch });
+    };
+    const onPointerUp = () => {
+      if (!orbitDragState) return;
+      orbitDragState = null;
+      if (!orbitRotateRef.current) {
+        map.dragPan.enable();
+      }
+    };
+    el.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
 
     map.on('dragstart', () => {
       onUserPanMapRef.current?.();
@@ -518,6 +927,11 @@ function MapLibre3DStage({
     mapRef.current = map;
 
     return () => {
+      mapStyleReadyRef.current = false;
+      el.removeEventListener('contextmenu', preventContextMenu);
+      el.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
       resizeObs?.disconnect();
       headingMarkerRef.current?.remove();
       headingMarkerRef.current = null;
@@ -525,24 +939,45 @@ function MapLibre3DStage({
       avatarMarkerRef.current = null;
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
+      indoorMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
   }, []);
 
-  // Sync camera tilt, bearing & explicit zoom buttons WITHOUT overriding user's manual pan or pinch zoom
+  // Toggle Left-Drag Orbit vs Pan mode cleanly
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (orbitRotateMode) {
+      map.dragPan.disable();
+      map.getCanvas().style.cursor = 'grab';
+    } else {
+      map.dragPan.enable();
+      map.getCanvas().style.cursor = '';
+    }
+  }, [orbitRotateMode]);
+
+  // Sync camera tilt, bearing & explicit zoom buttons ONLY when explicitly changed (never reset manual PC drag bearing!)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const zoomChanged = zoomCommandNonce !== lastZoomNonceRef.current;
+    const tiltChanged = tilt67 !== lastTiltRef.current;
+    const headingChanged =
+      headingDeg !== lastHeadingRef.current || headingCommandNonce !== lastHeadingNonceRef.current;
     lastZoomNonceRef.current = zoomCommandNonce;
+    lastTiltRef.current = tilt67;
+    lastHeadingRef.current = headingDeg;
+    lastHeadingNonceRef.current = headingCommandNonce;
+    if (!zoomChanged && !tiltChanged && !headingChanged) return;
     map.easeTo({
-      pitch: tilt67 ? 65 : 0,
-      bearing: headingDeg,
+      ...(tiltChanged ? { pitch: tilt67 ? 65 : 0 } : {}),
+      ...(headingChanged ? { bearing: headingDeg } : {}),
       ...(zoomChanged ? { zoom: zoomLevel } : {}),
       duration: 320,
     });
-  }, [tilt67, headingDeg, zoomLevel, zoomCommandNonce]);
+  }, [tilt67, headingDeg, headingCommandNonce, zoomLevel, zoomCommandNonce]);
 
   // Recenter when Recenter is tapped, target changes, first live lock arrives, or Follow-Me moves with live GPS
   useEffect(() => {
@@ -607,9 +1042,232 @@ function MapLibre3DStage({
         }
       }
     };
-    if (map.isStyleLoaded()) updateRoute();
-    else map.once('load', updateRoute);
+    latestSyncRouteRef.current = updateRoute;
+    if (mapStyleReadyRef.current || map.isStyleLoaded()) {
+      updateRoute();
+    }
   }, [inAppRoute, surveyWaypoints]);
+
+  // Focus camera on active indoor building (Skill Center or Main Building) when inspecting/navigating
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (focusSkillCenterNonce !== lastFocusSkillCenterNonceRef.current) {
+      lastFocusSkillCenterNonceRef.current = focusSkillCenterNonce;
+      const cfg = INDOOR_BUILDINGS[activeIndoorBuildingIdRef.current ?? 'kmc-skill-center'];
+      map.easeTo({ center: cfg.focusCenter, zoom: cfg.focusZoom, pitch: tilt67 ? 65 : 0, duration: 420 });
+    }
+  }, [focusSkillCenterNonce, tilt67]);
+
+  // Sync Building Cutaway Filter, True 3D Floor Elevation, Staircase Steps & 3D Route Risers
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    const syncIndoor = () => {
+      const activeCfg = activeIndoorBuildingId ? INDOOR_BUILDINGS[activeIndoorBuildingId] : null;
+      if (map.getLayer('buildings-3d')) {
+        if (activeCfg && activeIndoorFloor !== null && !pickerMode) {
+          map.setFilter('buildings-3d', ['!=', ['get', 'name'], activeCfg.osmFeatureName]);
+        } else {
+          map.setFilter('buildings-3d', null);
+        }
+      }
+
+      const empty: { type: 'FeatureCollection'; features: [] } = {
+        type: 'FeatureCollection',
+        features: [],
+      };
+      const subfloorSrc = map.getSource('kmc-indoor-subfloors') as GeoJSONSource | undefined;
+      const slabSrc = map.getSource('kmc-indoor-slab') as GeoJSONSource | undefined;
+      const roomsSrc = map.getSource('kmc-indoor-rooms') as GeoJSONSource | undefined;
+      const stairsSrc = map.getSource('kmc-indoor-stairs') as GeoJSONSource | undefined;
+      const wallSrc = map.getSource('kmc-indoor-walls') as GeoJSONSource | undefined;
+      const corrSrc = map.getSource('kmc-indoor-corridors') as GeoJSONSource | undefined;
+      const barrSrc = map.getSource('kmc-indoor-barriers') as GeoJSONSource | undefined;
+      const routeSrc = map.getSource('kmc-indoor-route') as GeoJSONSource | undefined;
+
+      if (!activeCfg || activeIndoorFloor === null || pickerMode) {
+        subfloorSrc?.setData(empty);
+        slabSrc?.setData(empty);
+        roomsSrc?.setData(empty);
+        stairsSrc?.setData(empty);
+        wallSrc?.setData(empty);
+        corrSrc?.setData(empty);
+        barrSrc?.setData(empty);
+        routeSrc?.setData(empty);
+        return;
+      }
+
+      const displayFloor: IndoorFloorId = activeCfg.supportedFloors.includes(activeIndoorFloor)
+        ? activeIndoorFloor
+        : activeCfg.supportedFloors[activeCfg.supportedFloors.length - 1];
+      const elev = FLOOR_ELEVATION_CONFIG[displayFloor];
+      const bp = activeCfg.floorBlueprints[displayFloor];
+      if (!bp) {
+        subfloorSrc?.setData(empty);
+        slabSrc?.setData(empty);
+        roomsSrc?.setData(empty);
+        stairsSrc?.setData(empty);
+        wallSrc?.setData(empty);
+        corrSrc?.setData(empty);
+        barrSrc?.setData(empty);
+        routeSrc?.setData(empty);
+        return;
+      }
+
+      subfloorSrc?.setData(
+        elev.subfloorTopM > 0 && activeCfg.id === 'kmc-skill-center'
+          ? {
+              type: 'FeatureCollection',
+              features: [
+                {
+                  type: 'Feature',
+                  properties: { height: elev.subfloorTopM },
+                  geometry: { type: 'Polygon', coordinates: [activeCfg.outlineRing] },
+                },
+              ],
+            }
+          : empty
+      );
+
+      slabSrc?.setData({
+        type: 'FeatureCollection',
+        features: [
+          {
+            type: 'Feature',
+            properties: {
+              base: Math.max(0, elev.baseM - 0.35),
+              height: Number((elev.baseM + 0.02).toFixed(2)),
+            },
+            geometry: {
+              type: 'Polygon',
+              coordinates: [bp.floorSlabPolygon, ...(bp.floorSlabHoles ?? [])],
+            },
+          },
+        ],
+      });
+
+      const floorPois = activeCfg.roomPois.filter((p) => p.floor === displayFloor);
+      roomsSrc?.setData({
+        type: 'FeatureCollection',
+        features: floorPois.map((poi) => ({
+          type: 'Feature',
+          properties: {
+            id: poi.id,
+            fillColor: poi.fillColor,
+            selected: activeTarget?.id === poi.id || inspectedIndoorRoomId === poi.id,
+            base: elev.baseM,
+            height: Number((elev.baseM + 0.14).toFixed(2)),
+          },
+          geometry: { type: 'Polygon', coordinates: [poi.footprintPolygon] },
+        })),
+      });
+
+      const stairSteps =
+        activeCfg.id === 'kmc-skill-center' ? buildFloorStairStepsPolygons(displayFloor) : [];
+      stairsSrc?.setData({
+        type: 'FeatureCollection',
+        features: stairSteps.map((st) => ({
+          type: 'Feature',
+          properties: { base: st.base, height: st.height, color: st.color },
+          geometry: { type: 'Polygon', coordinates: [st.coords] },
+        })),
+      });
+
+      wallSrc?.setData({
+        type: 'FeatureCollection',
+        features: bp.wallPolygons.map((w) => ({
+          type: 'Feature',
+          properties: {
+            color: w.color,
+            base: elev.baseM,
+            height: Number((elev.baseM + w.height).toFixed(2)),
+          },
+          geometry: { type: 'Polygon', coordinates: [w.coords] },
+        })),
+      });
+
+      const corridorFeatures = bp.corridorLines.flatMap((lineCoords) =>
+        extrudeLngLatPathToPolygons(lineCoords, 0.24).map((poly) => ({
+          type: 'Feature' as const,
+          properties: {
+            base: Number((elev.baseM + 0.12).toFixed(2)),
+            height: Number((elev.baseM + 0.2).toFixed(2)),
+          },
+          geometry: { type: 'Polygon' as const, coordinates: [poly] },
+        }))
+      );
+      corrSrc?.setData({ type: 'FeatureCollection', features: corridorFeatures });
+
+      const barrierFeatures = bp.barrierLines.flatMap((lineCoords) =>
+        extrudeLngLatPathToPolygons(lineCoords, 0.28).map((poly) => ({
+          type: 'Feature' as const,
+          properties: {
+            base: Number((elev.baseM + 0.12).toFixed(2)),
+            height: Number((elev.baseM + 2.95).toFixed(2)),
+          },
+          geometry: { type: 'Polygon' as const, coordinates: [poly] },
+        }))
+      );
+      barrSrc?.setData({ type: 'FeatureCollection', features: barrierFeatures });
+
+      // 3D Indoor Route: render active-floor segments at full brightness + traversed lower/stair flights climbing in 3D
+      const routeFeatures: Array<{
+        type: 'Feature';
+        properties: { base: number; height: number; color: string };
+        geometry: { type: 'Polygon'; coordinates: [Array<[number, number]>] };
+      }> = [];
+      if (hybridIndoorRoute && hybridIndoorRoute.buildingId === activeCfg.id) {
+        const floors: IndoorFloorId[] = activeCfg.supportedFloors;
+        for (const fl of floors) {
+          const flElev = FLOOR_ELEVATION_CONFIG[fl];
+          const isCurrentFloor = fl === displayFloor;
+          const segs = hybridIndoorRoute.floorPaths[fl] ?? [];
+          for (const seg of segs) {
+            const coords = seg.map((p): [number, number] => [p.lng, p.lat]);
+            for (const poly of extrudeLngLatPathToPolygons(coords, isCurrentFloor ? 0.38 : 0.26)) {
+              routeFeatures.push({
+                type: 'Feature',
+                properties: {
+                  base: Number((flElev.baseM + 0.16).toFixed(2)),
+                  height: Number((flElev.baseM + (isCurrentFloor ? 0.42 : 0.3)).toFixed(2)),
+                  color: isCurrentFloor ? '#d83a2f' : '#991b1b',
+                },
+                geometry: { type: 'Polygon', coordinates: [poly] },
+              });
+            }
+            if (isCurrentFloor) {
+              for (const corePoly of extrudeLngLatPathToPolygons(coords, 0.14)) {
+                routeFeatures.push({
+                  type: 'Feature',
+                  properties: {
+                    base: Number((flElev.baseM + 0.36).toFixed(2)),
+                    height: Number((flElev.baseM + 0.48).toFixed(2)),
+                    color: '#f6f2e9',
+                  },
+                  geometry: { type: 'Polygon', coordinates: [corePoly] },
+                });
+              }
+            }
+          }
+        }
+        // Climbing 3D staircase risers & vertical Lift beam connecting traversed floors
+        const verticalPrisms = buildVerticalRouteExtrusions(hybridIndoorRoute.transitions);
+        for (const prism of verticalPrisms) {
+          routeFeatures.push({
+            type: 'Feature',
+            properties: { base: prism.base, height: prism.height, color: prism.color },
+            geometry: { type: 'Polygon', coordinates: [prism.coords] },
+          });
+        }
+      }
+      routeSrc?.setData({ type: 'FeatureCollection', features: routeFeatures });
+    };
+    latestSyncIndoorRef.current = syncIndoor;
+    if (mapStyleReadyRef.current || map.isStyleLoaded()) {
+      syncIndoor();
+    }
+  }, [activeIndoorBuildingId, activeIndoorFloor, activeTarget?.id, inspectedIndoorRoomId, hybridIndoorRoute, pickerMode]);
 
   // Incremental 60fps Update for Live Delegate Avatar Marker & Ground-Aligned Turn Arrow
   useEffect(() => {
@@ -686,6 +1344,7 @@ function MapLibre3DStage({
 
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
+    indoorMarkersRef.current = [];
 
     if (pickerMode && pickedCoords) {
       const pickEl = document.createElement('div');
@@ -773,6 +1432,123 @@ function MapLibre3DStage({
       );
     });
 
+    // Render compact interactive indoor room badges locked to each floor's true 3D elevation
+    const activeCfg = activeIndoorBuildingId ? INDOOR_BUILDINGS[activeIndoorBuildingId] : null;
+    const displayFloor =
+      activeCfg && activeIndoorFloor !== null
+        ? activeCfg.supportedFloors.includes(activeIndoorFloor)
+          ? activeIndoorFloor
+          : activeCfg.supportedFloors[activeCfg.supportedFloors.length - 1]
+        : null;
+    if (activeCfg && displayFloor !== null && !pickerMode) {
+      const floorBaseM = FLOOR_ELEVATION_CONFIG[displayFloor].baseM;
+      const pitchRad = (map.getPitch() * Math.PI) / 180;
+      const pxPerM = (512 * Math.pow(2, map.getZoom())) / (40075016.686 * Math.cos((18.0 * Math.PI) / 180));
+      const initialOffsetY = floorBaseM > 0 ? -Math.round(floorBaseM * pxPerM * Math.sin(pitchRad)) : 0;
+
+      const isMainBldg = activeCfg.id === 'kmc-main-bldg';
+      const floorPois = activeCfg.roomPois.filter((p) => p.floor === displayFloor);
+      for (const poi of floorPois) {
+        const isTarget = activeTarget?.id === poi.id;
+        const isInspected = inspectedIndoorRoomId === poi.id;
+        const isHighlighted = isTarget || isInspected;
+        const badgeColor = isTarget
+          ? '#d83a2f'
+          : isInspected
+          ? '#f6f2e9'
+          : poi.kind === 'lift'
+          ? '#38bdf8'
+          : poi.kind === 'stair'
+          ? '#c78b32'
+          : poi.kind === 'canteen' || poi.kind === 'entrance'
+          ? '#10b981'
+          : poi.kind === 'lab'
+          ? '#c9656f'
+          : '#747168';
+        const priority = isHighlighted
+          ? 100
+          : poi.id === 'poi-mb-principal' || poi.id === 'poi-mb-vrdl' || poi.id === 'poi-mb-way-skill'
+          ? 50
+          : poi.kind === 'entrance' || poi.kind === 'hall'
+          ? 30
+          : poi.kind === 'lab'
+          ? 20
+          : 10;
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('data-testid', `indoor-poi-${poi.id}`);
+        btn.title = `${poi.name} — ${poi.signageCue}`;
+        btn.style.background = isTarget ? '#d83a2f' : isInspected ? '#2f2d2a' : 'rgba(20, 20, 19, 0.94)';
+        btn.style.border = `1.5px solid ${badgeColor}`;
+        btn.style.color = '#f6f2e9';
+        btn.style.borderRadius = '4px';
+        btn.style.padding = isMainBldg ? '1px 4px' : '2px 6px';
+        btn.style.fontSize = isMainBldg ? '9px' : '10px';
+        btn.style.fontWeight = isHighlighted ? '800' : '600';
+        btn.style.whiteSpace = 'nowrap';
+        btn.style.cursor = 'pointer';
+        btn.style.boxShadow = isInspected ? '0 0 0 2px rgba(246,242,233,0.45), 0 3px 8px rgba(0,0,0,0.85)' : '0 2px 6px rgba(0,0,0,0.8)';
+        btn.textContent = poi.shortLabel;
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          onSelectIndoorRoomRef.current?.(poi);
+        });
+        const marker = new MapLibreMarker({ element: btn, anchor: 'center', offset: [0, initialOffsetY] })
+          .setLngLat([poi.lng, poi.lat])
+          .addTo(map);
+        markersRef.current.push(marker);
+        indoorMarkersRef.current.push({
+          marker,
+          floorBaseM,
+          btn,
+          shortLabel: poi.shortLabel,
+          lng: poi.lng,
+          lat: poi.lat,
+          priority,
+          collapsible: isMainBldg,
+          badgeColor,
+          isHighlighted,
+        });
+      }
+      syncMarkerAltitudesRef.current();
+    }
+
+    // Offline-safe Campus Landmark, Hospital & Boundary Labels (hidden over open indoor cutaway)
+    if (!showBlockIds) {
+      for (const feat of KMC_BUILDING_LABELS_GEOJSON.features) {
+        const [lng, lat] = feat.geometry.coordinates;
+        const { label, kind } = feat.properties;
+        const activeTitle =
+          activeIndoorFloor !== null && activeIndoorBuildingId
+            ? INDOOR_BUILDINGS[activeIndoorBuildingId].shortTitle
+            : null;
+        if (activeTitle && label.toLowerCase().includes(activeTitle.toLowerCase().replace(' building', ''))) {
+          continue;
+        }
+        const tagEl = document.createElement('div');
+        tagEl.style.pointerEvents = 'none';
+        tagEl.style.whiteSpace = 'pre-line';
+        tagEl.style.textAlign = 'center';
+        tagEl.style.lineHeight = '1.15';
+        tagEl.style.fontSize = kind === 'major' || kind === 'hospital' ? '10px' : '9px';
+        tagEl.style.fontWeight = kind === 'major' || kind === 'hospital' ? '700' : '600';
+        tagEl.style.padding = '1px 5px';
+        tagEl.style.borderRadius = '4px';
+        tagEl.style.border =
+          kind === 'hospital'
+            ? '1px solid rgba(216, 58, 47, 0.45)'
+            : '1px solid rgba(116, 113, 104, 0.4)';
+        tagEl.style.background = 'rgba(19, 19, 18, 0.84)';
+        tagEl.style.color = kind === 'hospital' ? '#f3b7b2' : '#ded8c8';
+        tagEl.textContent = label;
+        markersRef.current.push(
+          new MapLibreMarker({ element: tagEl, anchor: 'center' })
+            .setLngLat([lng, lat])
+            .addTo(map)
+        );
+      }
+    }
+
     // Campus PokéStop / Gym Beacons (centered dot at ground coordinate + tower rising up)
     for (const loc of locations) {
       const isTarget = activeTarget?.id === loc.id;
@@ -837,6 +1613,9 @@ function MapLibre3DStage({
     pickedCoords,
     showBlockIds,
     surveyPins,
+    activeIndoorBuildingId,
+    activeIndoorFloor,
+    inspectedIndoorRoomId,
   ]);
 
   return (
@@ -868,6 +1647,10 @@ function ZoomedOutCampusOverview({
   showBlockIds = false,
   surveyWaypoints = [],
   surveyPins = [],
+  activeIndoorBuildingId = null,
+  activeIndoorFloor = null,
+  hybridIndoorRoute = null,
+  onSelectIndoorRoom,
   boundsRef,
   zoomLevel,
   recenterNonce,
@@ -888,6 +1671,10 @@ function ZoomedOutCampusOverview({
   showBlockIds?: boolean;
   surveyWaypoints?: Array<{ lat: number; lng: number }>;
   surveyPins?: SurveyOverlayPin[];
+  activeIndoorBuildingId?: IndoorBuildingId | null;
+  activeIndoorFloor?: IndoorFloorId | null;
+  hybridIndoorRoute?: HybridIndoorRouteResult | null;
+  onSelectIndoorRoom?: (room: IndoorRoomPoi) => void;
   boundsRef: { minLat: number; maxLat: number; minLng: number; maxLng: number; latSpan: number; lngSpan: number };
   zoomLevel: number;
   recenterNonce: number;
@@ -1066,6 +1853,35 @@ function ZoomedOutCampusOverview({
         </defs>
         <rect width="100" height="100" fill="url(#grid)" />
 
+        {/* KMC Campus Grounds Turf & Central Park */}
+        {KMC_CAMPUS_TURF_GEOJSON.features.map((feat, idx) => {
+          const outer = feat.geometry.coordinates[0] ?? [];
+          const pts = outer
+            .map(([lng, lat]) => {
+              const p = projectToOverview(lat, lng);
+              return `${p.xPct.toFixed(2)},${p.yPct.toFixed(2)}`;
+            })
+            .join(' ');
+          const kind = feat.properties.kind;
+          const turfFill =
+            kind === 'fountain'
+              ? '#226ca6'
+              : kind === 'cricket_oval'
+              ? '#453f2f'
+              : kind === 'park'
+              ? '#1f3222'
+              : '#161e17';
+          return (
+            <polygon
+              key={`turf-${idx}`}
+              points={pts}
+              fill={turfFill}
+              stroke={kind === 'park' ? '#2c4230' : kind === 'fountain' ? '#4fa2df' : undefined}
+              strokeWidth={kind === 'park' || kind === 'fountain' ? '0.25' : undefined}
+            />
+          );
+        })}
+
         {/* Projected Real OSM Campus Buildings & Roads */}
         {KMC_CAMPUS_BUILDINGS_GEOJSON.features.map((feat, idx) => {
           const outer = feat.geometry.coordinates[0] ?? [];
@@ -1080,8 +1896,8 @@ function ZoomedOutCampusOverview({
             <polygon
               key={`bld-${idx}`}
               points={pts}
-              fill={isMain ? '#252523' : '#232220'}
-              stroke={isMain ? '#d3ccbb' : '#747168'}
+              fill={feat.properties.color ?? (isMain ? '#9e9480' : '#232220')}
+              stroke={isMain ? '#e2dac6' : '#747168'}
               strokeWidth={isMain ? '0.45' : '0.28'}
             />
           );
@@ -1099,7 +1915,7 @@ function ZoomedOutCampusOverview({
               key={`road-${idx}`}
               points={pts}
               fill="none"
-              stroke="#2f2e2b"
+              stroke="#535861"
               strokeWidth="1.5"
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -1107,40 +1923,38 @@ function ZoomedOutCampusOverview({
           );
         })}
 
-        {KMC_CAMPUS_BUILDINGS_GEOJSON.features
-          .filter((f) =>
-            [
-              'Kakatiya Medical College Main Bldg',
-              'KMC Skill Center',
-              'Ladies Hostel',
-              'Alumni Building',
-            ].includes(f.properties.name)
-          )
-          .map((feat, idx) => {
-            const outer = feat.geometry.coordinates[0] ?? [];
-            const avgLat = outer.reduce((s, c) => s + c[1], 0) / Math.max(1, outer.length);
-            const avgLng = outer.reduce((s, c) => s + c[0], 0) / Math.max(1, outer.length);
-            const center = projectToOverview(avgLat, avgLng);
-            const shortName =
-              feat.properties.name === 'Kakatiya Medical College Main Bldg'
-                ? 'KMC Main Bldg'
-                : feat.properties.name === 'KMC Skill Center'
-                ? 'Skill Center'
-                : feat.properties.name;
-            return (
-              <text
-                key={`lbl-${idx}`}
-                x={center.xPct}
-                y={center.yPct}
-                textAnchor="middle"
-                fill="#d3ccbb"
-                fontSize="2.1"
-                fontWeight="bold"
-              >
-                {shortName}
-              </text>
-            );
-          })}
+        {/* Verified Surveyed Campus Trees (Top-Down Green Canopies) */}
+        {KMC_CAMPUS_TREES_META.map((tree) => {
+          const pos = projectToOverview(tree.lat, tree.lng);
+          const rx = tree.kind === 'ashoka_column' ? 0.55 : 0.95;
+          return (
+            <g key={tree.id}>
+              <circle cx={pos.xPct} cy={pos.yPct} r={rx} fill="#1f4a31" stroke="#0d1911" strokeWidth="0.18" opacity="0.92" />
+              <circle cx={pos.xPct} cy={pos.yPct} r={rx * 0.55} fill="#2e6a47" opacity="0.9" />
+            </g>
+          );
+        })}
+
+        {KMC_BUILDING_LABELS_GEOJSON.features.map((feat, idx) => {
+          const [lng, lat] = feat.geometry.coordinates;
+          const center = projectToOverview(lat, lng);
+          const { label, kind } = feat.properties;
+          const singleLine = label.replace(/\n/g, ' ');
+          return (
+            <text
+              key={`lbl-${idx}`}
+              x={center.xPct}
+              y={center.yPct}
+              textAnchor="middle"
+              fill={kind === 'hospital' ? '#f3b7b2' : '#d3ccbb'}
+              fontSize={kind === 'major' ? '2.0' : '1.45'}
+              fontWeight="bold"
+              opacity={0.95}
+            >
+              {singleLine}
+            </text>
+          );
+        })}
 
         {showBlockIds &&
           KMC_CAMPUS_BUILDINGS_GEOJSON.features.map((feat, idx) => {
@@ -1186,7 +2000,122 @@ function ZoomedOutCampusOverview({
             strokeLinejoin="round"
           />
         )}
+
+        {/* Active Building Indoor Corridors, Walls & Active Floor Route in Overview */}
+        {(() => {
+          const ovCfg = activeIndoorBuildingId ? INDOOR_BUILDINGS[activeIndoorBuildingId] : null;
+          if (!ovCfg || activeIndoorFloor === null || pickerMode) return null;
+          const ovFloor: IndoorFloorId = ovCfg.supportedFloors.includes(activeIndoorFloor)
+            ? activeIndoorFloor
+            : ovCfg.supportedFloors[ovCfg.supportedFloors.length - 1];
+          const ovBp = ovCfg.floorBlueprints[ovFloor];
+          if (!ovBp) return null;
+          return (
+            <>
+              {ovBp.corridorLines.map((line, i) => {
+                const pts = line
+                  .map(([lng, lat]) => {
+                    const p = projectToOverview(lat, lng);
+                    return `${p.xPct.toFixed(2)},${p.yPct.toFixed(2)}`;
+                  })
+                  .join(' ');
+                return (
+                  <polyline
+                    key={`sc-corr-${i}`}
+                    points={pts}
+                    fill="none"
+                    stroke="#858176"
+                    strokeWidth="0.45"
+                    strokeDasharray="0.9 0.6"
+                  />
+                );
+              })}
+              {ovBp.barrierLines.map((line, i) => {
+                const pts = line
+                  .map(([lng, lat]) => {
+                    const p = projectToOverview(lat, lng);
+                    return `${p.xPct.toFixed(2)},${p.yPct.toFixed(2)}`;
+                  })
+                  .join(' ');
+                return (
+                  <polyline
+                    key={`sc-barr-${i}`}
+                    points={pts}
+                    fill="none"
+                    stroke="#d83a2f"
+                    strokeWidth="0.7"
+                  />
+                );
+              })}
+              {(hybridIndoorRoute?.buildingId === ovCfg.id
+                ? hybridIndoorRoute.floorPaths[ovFloor] ?? []
+                : []
+              ).map((seg, i) => {
+                const pts = seg
+                  .map((pt) => {
+                    const p = projectToOverview(pt.lat, pt.lng);
+                    return `${p.xPct.toFixed(2)},${p.yPct.toFixed(2)}`;
+                  })
+                  .join(' ');
+                return (
+                  <polyline
+                    key={`sc-inroute-${i}`}
+                    points={pts}
+                    fill="none"
+                    stroke="#d83a2f"
+                    strokeWidth="1.05"
+                    strokeDasharray="1.4 0.9"
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+            </>
+          );
+        })()}
       </svg>
+
+      {(() => {
+        const ovCfg = activeIndoorBuildingId ? INDOOR_BUILDINGS[activeIndoorBuildingId] : null;
+        if (!ovCfg || activeIndoorFloor === null || pickerMode) return null;
+        const ovFloor: IndoorFloorId = ovCfg.supportedFloors.includes(activeIndoorFloor)
+          ? activeIndoorFloor
+          : ovCfg.supportedFloors[ovCfg.supportedFloors.length - 1];
+        return ovCfg.roomPois
+          .filter((poi) => poi.floor === ovFloor)
+          .map((poi) => {
+            const pos = projectToOverview(poi.lat, poi.lng);
+            const isTarget = activeTarget?.id === poi.id;
+            return (
+              <button
+                key={`ov-${poi.id}`}
+                type="button"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  if (poi.isDestination) onSelectIndoorRoom?.(poi);
+                }}
+                title={`${poi.name} — ${poi.signageCue}`}
+                style={{
+                  position: 'absolute',
+                  left: `${pos.xPct}%`,
+                  top: `${pos.yPct}%`,
+                  transform: 'translate(-50%, -50%)',
+                  zIndex: 14,
+                  background: isTarget ? '#d83a2f' : 'rgba(20, 20, 19, 0.88)',
+                  border: `1px solid ${isTarget ? '#f6f2e9' : '#747168'}`,
+                  color: '#f6f2e9',
+                  borderRadius: '2px',
+                  padding: '0 0.2rem',
+                  fontSize: '0.52rem',
+                  fontWeight: 700,
+                  cursor: poi.isDestination ? 'pointer' : 'default',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {poi.shortLabel}
+              </button>
+            );
+          });
+      })()}
 
       {onCampusSurveyPins.map((sp, idx) => {
         const pos = projectToOverview(sp.lat, sp.lng);
@@ -1268,8 +2197,8 @@ function ZoomedOutCampusOverview({
               position: 'absolute',
               left: '50%',
               top: '50%',
-              width: 78,
-              height: 78,
+              width: 82,
+              height: 82,
               transform: `translate(-50%, -50%) rotate(${Math.round(userHeadingDeg)}deg)`,
               pointerEvents: 'none',
             }}
@@ -1424,7 +2353,11 @@ export function KmcCampusMap({
   const [gpsPromptDismissed, setGpsPromptDismissed] = useState<boolean>(false);
   const [showPermissionSteps, setShowPermissionSteps] = useState<boolean>(false);
   const [manualAnchorOpen, setManualAnchorOpen] = useState<boolean>(false);
+  const [focusSkillCenterNonce, setFocusSkillCenterNonce] = useState<number>(0);
+  const [inspectedIndoorPoi, setInspectedIndoorPoi] = useState<IndoorRoomPoi | null>(null);
   const [manualHeading, setManualHeading] = useState<number | null>(null);
+  const [headingCommandNonce, setHeadingCommandNonce] = useState<number>(0);
+  const [orbitRotateMode, setOrbitRotateMode] = useState<boolean>(false);
   const [webglFailed, setWebglFailed] = useState<boolean>(false);
   const [googleSteps, setGoogleSteps] = useState<Array<{ instruction: string; distanceMeters: number }> | null>(null);
   const hasAutoCenteredRef = useRef<boolean>(false);
@@ -1442,6 +2375,14 @@ export function KmcCampusMap({
     viewMode,
     setViewMode,
     activeTarget,
+    activeIndoorRoom,
+    activeIndoorBuildingId,
+    setActiveIndoorBuildingId,
+    activeIndoorFloor,
+    setActiveIndoorFloor,
+    hybridIndoorRouteOptions,
+    hybridIndoorRoute,
+    setSelectedIndoorRouteId,
     setTargetId,
     rawGps,
     delegatePosition,
@@ -1462,6 +2403,7 @@ export function KmcCampusMap({
     isArrived,
     refreshGps,
     inAppRoute,
+    navigationBlockedReason,
     navMetrics,
     stepWalkAlongRoute,
     campusAnchor,
@@ -1518,9 +2460,11 @@ export function KmcCampusMap({
   const effectiveHeading =
     manualHeading !== null
       ? manualHeading
-      : viewMode === 'pokemon_nav' && navMetrics
+      : viewMode === 'pokemon_nav' &&
+        navMetrics &&
+        (delegatePosition.source === 'gps_on_campus' || delegatePosition.source === 'simulated_walk')
       ? Math.round(navMetrics.bearingDeg)
-      : 0;
+      : DEFAULT_CAMPUS_BEARING_DEG;
 
   const activeSteps = googleSteps && googleSteps.length > 0 ? googleSteps : inAppRoute?.steps ?? [];
   const nextStep = activeSteps[0] ?? null;
@@ -1533,6 +2477,65 @@ export function KmcCampusMap({
     },
     [setTargetId]
   );
+
+  const inspectedRouteOptions: HybridIndoorRouteResult[] = useMemo(() => {
+    if (!inspectedIndoorPoi || !inspectedIndoorPoi.isDestination) return [];
+    if (activeTarget?.id === inspectedIndoorPoi.id && hybridIndoorRouteOptions.length > 0) {
+      return hybridIndoorRouteOptions;
+    }
+    return computeHybridIndoorRouteOptions(delegatePosition, inspectedIndoorPoi, 0);
+  }, [inspectedIndoorPoi, activeTarget?.id, hybridIndoorRouteOptions, delegatePosition]);
+
+  const handleSelectIndoorRoom = useCallback(
+    (room: IndoorRoomPoi, preferredRouteOptionId: string | null = null) => {
+      setTargetId(room.id, preferredRouteOptionId);
+      setInspectedIndoorPoi(room);
+      setActiveIndoorBuildingId(room.buildingId);
+      setActiveIndoorFloor(room.floor);
+      setFocusSkillCenterNonce((n) => n + 1);
+      setRadarOpen(false);
+      setManualHeading(null);
+    },
+    [setTargetId, setActiveIndoorBuildingId, setActiveIndoorFloor]
+  );
+
+  const handleInspectIndoorPoi = useCallback(
+    (room: IndoorRoomPoi) => {
+      setInspectedIndoorPoi(room);
+      setActiveIndoorBuildingId(room.buildingId);
+      setActiveIndoorFloor(room.floor);
+    },
+    [setActiveIndoorBuildingId, setActiveIndoorFloor]
+  );
+
+  const handleInspectSkillCenter = useCallback(
+    (buildingId: IndoorBuildingId = 'kmc-skill-center') => {
+      setInspectedIndoorPoi(null);
+      setActiveIndoorBuildingId(buildingId);
+      setActiveIndoorFloor((prev) =>
+        buildingId === 'kmc-main-bldg' || buildingId === 'kmc-sports-auditorium'
+          ? 0
+          : prev === null
+          ? 0
+          : prev
+      );
+      setFocusSkillCenterNonce((n) => n + 1);
+    },
+    [setActiveIndoorBuildingId, setActiveIndoorFloor]
+  );
+
+  const handleToggleSkillCenterFloors = useCallback(() => {
+    setActiveIndoorFloor((prev) => {
+      if (prev === null) {
+        setActiveIndoorBuildingId((currBldg) => currBldg ?? 'kmc-skill-center');
+        setFocusSkillCenterNonce((n) => n + 1);
+        return 0;
+      }
+      setInspectedIndoorPoi(null);
+      setActiveIndoorBuildingId(null);
+      return null;
+    });
+  }, [setActiveIndoorBuildingId, setActiveIndoorFloor]);
 
   const handleWebGlError = useCallback(() => {
     setWebglFailed(true);
@@ -1638,16 +2641,44 @@ export function KmcCampusMap({
                   const nextId = e.target.value || null;
                   setTargetId(nextId);
                   setManualHeading(null);
+                  const indoorMatch = ALL_INDOOR_DESTINATIONS.find((r) => r.id === nextId);
+                  if (indoorMatch) {
+                    setInspectedIndoorPoi(indoorMatch);
+                    setActiveIndoorBuildingId(indoorMatch.buildingId);
+                    setActiveIndoorFloor(indoorMatch.floor);
+                    setFocusSkillCenterNonce((n) => n + 1);
+                  }
                 }}
                 data-testid="map-nav-target-select"
               >
-                <option value="">{locations.length === 0 ? 'No venues added yet' : 'Navigate to...'}</option>
+                <option value="">{locations.length === 0 ? 'Venues & Indoor Rooms...' : 'Navigate to...'}</option>
                 {locations.map((loc) => (
                   <option key={loc.id} value={loc.id}>
                     {loc.is_hotspot ? '★ ' : ''}
                     {loc.name}
                   </option>
                 ))}
+                <optgroup label="Indoor • KMC Main Bldg (Ground Floor Only)">
+                  {MAIN_BLDG_DESTINATIONS.map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.name}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Indoor • KMC Skill Center (G / 1F / 2F)">
+                  {SKILL_CENTER_DESTINATIONS.map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.name}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Indoor • Sports Auditorium (Ground Floor Only)">
+                  {SPORTS_AUDITORIUM_DESTINATIONS.map((room) => (
+                    <option key={room.id} value={room.id}>
+                      {room.name}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
 
               <button
@@ -1863,6 +2894,8 @@ export function KmcCampusMap({
               <span>
                 {delegatePosition.source === 'gps_off_campus_preview' &&
                   `Outside KMC campus (${offCampusDistanceKm ?? '—'} km away) — Previewing routes from Main Gate`}
+                {delegatePosition.source === 'gps_adjacent_outside' &&
+                  'Outside KMC campus — Navigation disabled from external areas (no route into campus)'}
                 {delegatePosition.source === 'gps_coarse_approximate' &&
                   `${allowCoarseFallback ? 'Basic Map' : 'Approximate GPS'} (±${Math.round(delegatePosition.accuracyMeters ?? 2000)}m) — ${
                     allowCoarseFallback ? 'Low-accuracy mode' : 'Enable Precise Location'
@@ -1883,10 +2916,15 @@ export function KmcCampusMap({
                   `On KMC Campus • ${gpsFixMethod === 'fused' ? 'Wi-Fi/Fused' : 'Live GPS'} ±${Math.round(
                     delegatePosition.accuracyMeters ?? 10
                   )}m${userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''}`}
+                {delegatePosition.source === 'simulated_walk' &&
+                  `Walk Simulation Active • KMC Campus${
+                    userHeadingDeg !== null ? ` • ${formatCardinalHeading(userHeadingDeg)}` : ''
+                  }`}
               </span>
               {delegatePosition.source !== 'gps_on_campus' && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.32rem', flexShrink: 0, flexWrap: 'wrap' }}>
                   {(delegatePosition.source === 'gps_off_campus_preview' ||
+                    delegatePosition.source === 'gps_adjacent_outside' ||
                     delegatePosition.source === 'gps_coarse_approximate') && (
                     <button
                       type="button"
@@ -1894,7 +2932,7 @@ export function KmcCampusMap({
                       style={{ padding: '0.12rem 0.48rem', fontSize: '0.68rem' }}
                       onClick={() =>
                         window.open(
-                          'https://www.google.com/maps/dir/?api=1&destination=17.99876,79.58955',
+                          'https://www.google.com/maps/dir/?api=1&destination=17.99742,79.58867',
                           '_blank',
                           'noopener,noreferrer'
                         )
@@ -1969,13 +3007,38 @@ export function KmcCampusMap({
           </div>
         )}
 
+        {activeTarget && navigationBlockedReason && !inAppRoute && !pickerMode && (
+          <div className="pogo-turn-banner" data-testid="outside-campus-no-route-banner">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+              <Navigation2 size={18} color="#f59e0b" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#f6f2e9' }}>
+                  No walking route into KMC campus from here
+                </div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)' }}>
+                  {navigationBlockedReason} — Enter through KMC Main Gate or open Maps.
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '0.24rem 0.5rem', flexShrink: 0 }}
+              onClick={() => setTargetId(null)}
+              title="Stop navigating"
+            >
+              <X size={14} />
+            </button>
+          </div>
+        )}
+
         {/* Live In-App Turn-by-Turn Navigation Banner (NO external links) */}
         {activeTarget && nextStep && !pickerMode && (
           <div className="pogo-turn-banner" data-testid="inapp-turn-banner">
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
               <Navigation2 size={18} color={isArrived ? '#3f9164' : 'var(--accent-crimson)'} style={{ flexShrink: 0 }} />
               <div style={{ minWidth: 0 }}>
-                <div style={{ fontWeight: 700, fontSize: '0.84rem', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+                <div style={{ fontWeight: 700, fontSize: '0.82rem', lineHeight: 1.25, display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
                   <span>{isArrived ? `Arrived at ${activeTarget.name}!` : nextStep.instruction}</span>
                   {gpsQuality === 'weak' && (
                     <span className="pill" style={{ fontSize: '0.62rem', padding: '0.08rem 0.35rem', borderColor: '#f59e0b', color: '#f59e0b' }} data-testid="weak-gps-badge">
@@ -1988,6 +3051,45 @@ export function KmcCampusMap({
                     ? `Within ${navMetrics?.distanceLabel} of destination`
                     : `Step: ${formatDistance(nextStep.distanceMeters)} • Total: ${navMetrics?.distanceLabel} (~${navMetrics?.walkMinutes} min walk)`}
                 </div>
+                {activeIndoorRoom && (
+                  <div
+                    data-testid="indoor-signage-cue"
+                    style={{ fontSize: '0.67rem', color: '#e5c085', marginTop: '0.1rem' }}
+                  >
+                    {activeIndoorRoom.signageCue}
+                  </div>
+                )}
+                {hybridIndoorRouteOptions.length > 1 && (
+                  <div
+                    data-testid="indoor-route-options"
+                    style={{ display: 'flex', flexWrap: 'wrap', gap: '0.28rem', marginTop: '0.26rem', alignItems: 'center' }}
+                  >
+                    <span style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>Via:</span>
+                    {hybridIndoorRouteOptions.map((opt, idx) => {
+                      const selected = hybridIndoorRoute?.optionId === opt.optionId;
+                      return (
+                        <button
+                          key={opt.optionId}
+                          type="button"
+                          data-testid={`route-opt-${opt.optionId}`}
+                          onClick={() => setSelectedIndoorRouteId(opt.optionId)}
+                          style={{
+                            padding: '0.13rem 0.44rem',
+                            borderRadius: '4px',
+                            fontSize: '0.66rem',
+                            fontWeight: selected ? 800 : 600,
+                            cursor: 'pointer',
+                            border: selected ? '1px solid #d83a2f' : '1px solid var(--border-subtle)',
+                            background: selected ? 'var(--accent-crimson)' : 'rgba(28, 28, 26, 0.92)',
+                            color: selected ? '#f6f2e9' : 'var(--text-secondary)',
+                          }}
+                        >
+                          {opt.optionLabel} ({formatDistance(opt.totalMeters)}{idx === 0 ? ' Best' : ''})
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2014,6 +3116,84 @@ export function KmcCampusMap({
             </div>
           </div>
         )}
+
+        {/* Active Indoor Floor Cutaway Context Strip */}
+        {(() => {
+          const activeCfg = activeIndoorBuildingId ? INDOOR_BUILDINGS[activeIndoorBuildingId] : null;
+          if (!activeCfg || activeIndoorFloor === null || pickerMode) return null;
+          const displayFloor: IndoorFloorId = activeCfg.supportedFloors.includes(activeIndoorFloor)
+            ? activeIndoorFloor
+            : activeCfg.supportedFloors[activeCfg.supportedFloors.length - 1];
+          const bp = activeCfg.floorBlueprints[displayFloor];
+          if (!bp) return null;
+          return (
+            <div
+              data-testid="indoor-floor-banner"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.45rem',
+                flexWrap: 'wrap',
+                padding: '0.25rem 0.55rem',
+                borderRadius: '4px',
+                background: 'rgba(20, 20, 19, 0.92)',
+                border: '1px solid rgba(216, 58, 47, 0.45)',
+                fontSize: '0.7rem',
+                color: '#f6f2e9',
+              }}
+            >
+              <span>
+                <strong>
+                  {activeCfg.shortTitle} • {bp.title} ({bp.code})
+                </strong>
+                <span style={{ color: 'var(--text-muted)' }}> — Tap any room or doorway</span>
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className={`btn ${activeCfg.id === 'kmc-main-bldg' ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ padding: '0.1rem 0.36rem', fontSize: '0.64rem' }}
+                  onClick={() => handleInspectSkillCenter('kmc-main-bldg')}
+                  data-testid="switch-indoor-main-bldg-btn"
+                >
+                  Main Bldg (G)
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${activeCfg.id === 'kmc-skill-center' ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ padding: '0.1rem 0.36rem', fontSize: '0.64rem' }}
+                  onClick={() => handleInspectSkillCenter('kmc-skill-center')}
+                  data-testid="switch-indoor-skill-center-btn"
+                >
+                  Skill Center
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${activeCfg.id === 'kmc-sports-auditorium' ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ padding: '0.1rem 0.36rem', fontSize: '0.64rem' }}
+                  onClick={() => handleInspectSkillCenter('kmc-sports-auditorium')}
+                  data-testid="switch-indoor-sports-aud-btn"
+                >
+                  Sports Aud (G)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ padding: '0.1rem 0.36rem', fontSize: '0.66rem', flexShrink: 0 }}
+                  onClick={() => {
+                    setInspectedIndoorPoi(null);
+                    setActiveIndoorBuildingId(null);
+                    setActiveIndoorFloor(null);
+                  }}
+                  data-testid="close-indoor-cutaway-btn"
+                >
+                  Exit 3D
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Right Vertical HUD Rail */}
@@ -2027,6 +3207,7 @@ export function KmcCampusMap({
             setFollowUser(true);
             refreshGps();
             setManualHeading(null);
+            setHeadingCommandNonce((n) => n + 1);
             setRecenterNonce((n) => n + 1);
           }}
           data-testid="map-recenter-btn"
@@ -2046,9 +3227,23 @@ export function KmcCampusMap({
             </button>
             <button
               type="button"
-              className="pogo-rail-btn"
-              title="Rotate Camera Compass"
-              onClick={() => setManualHeading(((manualHeading ?? effectiveHeading) + 45) % 360)}
+              className={`pogo-rail-btn ${orbitRotateMode ? 'active' : ''}`}
+              title={orbitRotateMode ? 'Orbit Drag ON (Left-Drag rotates 3D view • Tap to Pan)' : 'Orbit / Rotate 3D View (or Right-Drag / Shift+Drag)'}
+              onClick={() => setOrbitRotateMode((v) => !v)}
+              data-testid="map-orbit-toggle-btn"
+            >
+              <RotateCw size={15} />
+            </button>
+            <button
+              type="button"
+              className={`pogo-rail-btn ${manualHeading === 0 ? 'active' : ''}`}
+              title="Point Map North (0°)"
+              aria-label="Point map north"
+              onClick={() => {
+                setManualHeading(0);
+                setHeadingCommandNonce((n) => n + 1);
+              }}
+              data-testid="map-rotate-btn"
             >
               <Compass size={16} />
             </button>
@@ -2078,6 +3273,60 @@ export function KmcCampusMap({
         >
           <Minus size={15} />
         </button>
+        {!pickerMode && (
+          <>
+            <button
+              type="button"
+              className={`pogo-rail-btn ${activeIndoorFloor !== null ? 'active' : ''}`}
+              title={activeIndoorFloor !== null ? 'Hide Indoor Floor Blueprint' : 'Toggle Indoor Floor Cutaway'}
+              onClick={handleToggleSkillCenterFloors}
+              data-testid="toggle-skillcenter-floors-btn"
+            >
+              <Building2 size={15} />
+            </button>
+            {activeIndoorFloor !== null && activeIndoorBuildingId && (
+              <div
+                data-testid="indoor-floor-selector"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '2px',
+                  background: 'rgba(20, 20, 19, 0.92)',
+                  border: '1px solid var(--border-subtle)',
+                  borderRadius: '6px',
+                  padding: '2px',
+                  boxShadow: '0 4px 12px rgba(0,0,0,0.6)',
+                }}
+              >
+                {INDOOR_BUILDINGS[activeIndoorBuildingId].supportedFloors.map((flId) => {
+                  const flLabel = flId === 0 ? 'G' : `${flId}F`;
+                  const isActive = activeIndoorFloor === flId;
+                  return (
+                    <button
+                      key={flId}
+                      type="button"
+                      data-testid={`floor-btn-${flId}`}
+                      onClick={() => setActiveIndoorFloor(flId)}
+                      style={{
+                        minWidth: 32,
+                        height: 26,
+                        borderRadius: '4px',
+                        border: 'none',
+                        fontSize: '0.68rem',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        background: isActive ? 'var(--accent-crimson)' : 'transparent',
+                        color: isActive ? '#f6f2e9' : 'var(--text-secondary)',
+                      }}
+                    >
+                      {flLabel}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
       </div>
 
       {/* Main Map Engine */}
@@ -2124,6 +3373,10 @@ export function KmcCampusMap({
             showBlockIds={showBlockIds}
             surveyWaypoints={surveyWaypoints}
             surveyPins={surveyPins}
+            activeIndoorBuildingId={activeIndoorBuildingId}
+            activeIndoorFloor={activeIndoorFloor}
+            hybridIndoorRoute={hybridIndoorRoute}
+            onSelectIndoorRoom={handleSelectIndoorRoom}
             boundsRef={bounds}
             zoomLevel={zoomLevel}
             recenterNonce={recenterNonce}
@@ -2131,7 +3384,9 @@ export function KmcCampusMap({
         );
 
         if (viewMode === 'pokemon_nav' && (!pickerMode || allow3DPicker)) {
-          if (googleMapsConfigured) return renderGoogleStage(false);
+          if (googleMapsConfigured && !activeIndoorRoom && activeIndoorFloor === null) {
+            return renderGoogleStage(false);
+          }
           if (!webglFailed) {
             return (
               <MapLibre3DStage
@@ -2144,6 +3399,8 @@ export function KmcCampusMap({
                 inAppRoute={inAppRoute}
                 tilt67={tilt67}
                 headingDeg={effectiveHeading}
+                headingCommandNonce={headingCommandNonce}
+                orbitRotateMode={orbitRotateMode}
                 zoomLevel={zoomLevel}
                 zoomCommandNonce={zoomCommandNonce}
                 recenterNonce={recenterNonce}
@@ -2155,6 +3412,13 @@ export function KmcCampusMap({
                 showBlockIds={showBlockIds}
                 surveyWaypoints={surveyWaypoints}
                 surveyPins={surveyPins}
+                activeIndoorBuildingId={activeIndoorBuildingId}
+                activeIndoorFloor={activeIndoorFloor}
+                hybridIndoorRoute={hybridIndoorRoute}
+                focusSkillCenterNonce={focusSkillCenterNonce}
+                inspectedIndoorRoomId={inspectedIndoorPoi?.id ?? null}
+                onSelectIndoorRoom={handleInspectIndoorPoi}
+                onInspectSkillCenter={handleInspectSkillCenter}
                 onSelectLocation={handleSelectLocation}
                 onWebGlError={handleWebGlError}
               />
@@ -2171,6 +3435,138 @@ export function KmcCampusMap({
       })()}
 
       {studioOverlayContent}
+
+      {/* Interactive Room / Lift / Stair Inspector Card */}
+      {inspectedIndoorPoi && activeIndoorFloor !== null && !pickerMode && (
+        <div
+          data-testid="indoor-room-inspector"
+          style={{
+            position: 'absolute',
+            left: '0.65rem',
+            bottom: '4.35rem',
+            zIndex: 25,
+            width: 'min(336px, calc(100vw - 4.4rem))',
+            background: 'rgba(22, 22, 21, 0.96)',
+            border: '1px solid var(--border-subtle)',
+            borderLeft: '3px solid var(--accent-crimson)',
+            borderRadius: '6px',
+            padding: '0.58rem 0.68rem',
+            boxShadow: '0 8px 22px rgba(0, 0, 0, 0.72)',
+            display: 'grid',
+            gap: '0.36rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.4rem' }}>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                <strong style={{ fontSize: '0.82rem', color: '#f6f2e9' }}>{inspectedIndoorPoi.name}</strong>
+                <span className="badge badge-crimson" style={{ fontSize: '0.64rem', padding: '0.06rem 0.34rem' }}>
+                  {inspectedIndoorPoi.floor === 0 ? 'G' : `${inspectedIndoorPoi.floor}F`}
+                </span>
+              </div>
+              <div style={{ fontSize: '0.7rem', color: '#e5c085', marginTop: '0.16rem', lineHeight: 1.35 }}>
+                {inspectedIndoorPoi.signageCue}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '0.14rem 0.34rem', flexShrink: 0 }}
+              onClick={() => setInspectedIndoorPoi(null)}
+              aria-label="Close room details"
+              data-testid="close-indoor-inspector-btn"
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            {inspectedIndoorPoi.isDestination && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                style={{ padding: '0.24rem 0.56rem', fontSize: '0.72rem' }}
+                onClick={() => handleSelectIndoorRoom(inspectedIndoorPoi)}
+                data-testid="indoor-route-here-btn"
+              >
+                <Navigation2 size={12} /> {activeTarget?.id === inspectedIndoorPoi.id ? 'Routing Active' : 'Route Here'}
+              </button>
+            )}
+
+            {inspectedIndoorPoi.connectedFloors &&
+              inspectedIndoorPoi.connectedFloors.map((targetFl) => {
+                const flLabel = targetFl === 0 ? 'G' : `${targetFl}F`;
+                const isCurrent = activeIndoorFloor === targetFl;
+                return (
+                  <button
+                    key={targetFl}
+                    type="button"
+                    disabled={isCurrent}
+                    className={`btn ${isCurrent ? 'btn-ghost' : 'btn-primary'}`}
+                    style={{
+                      padding: '0.22rem 0.5rem',
+                      fontSize: '0.71rem',
+                      opacity: isCurrent ? 0.55 : 1,
+                    }}
+                    onClick={() => {
+                      setActiveIndoorFloor(targetFl);
+                      const matched = ALL_INDOOR_ROOM_POIS.find(
+                        (p) =>
+                          p.buildingId === inspectedIndoorPoi.buildingId &&
+                          p.floor === targetFl &&
+                          p.shortLabel === inspectedIndoorPoi.shortLabel
+                      );
+                      if (matched) setInspectedIndoorPoi(matched);
+                    }}
+                    data-testid={`inspector-jump-floor-${targetFl}`}
+                  >
+                    {isCurrent ? `On ${flLabel}` : `Take to ${flLabel}`}
+                  </button>
+                );
+              })}
+          </div>
+
+          {inspectedRouteOptions.length > 1 && (
+            <div
+              data-testid="inspector-route-options"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: '0.26rem',
+                paddingTop: '0.22rem',
+                borderTop: '1px solid rgba(255,255,255,0.08)',
+                alignItems: 'center',
+              }}
+            >
+              <span style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>Paths:</span>
+              {inspectedRouteOptions.map((opt) => {
+                const isActiveTargetHere = activeTarget?.id === inspectedIndoorPoi.id;
+                const selected = isActiveTargetHere && hybridIndoorRoute?.optionId === opt.optionId;
+                return (
+                  <button
+                    key={opt.optionId}
+                    type="button"
+                    data-testid={`inspector-route-opt-${opt.optionId}`}
+                    onClick={() => handleSelectIndoorRoom(inspectedIndoorPoi, opt.optionId)}
+                    style={{
+                      padding: '0.16rem 0.44rem',
+                      borderRadius: '4px',
+                      fontSize: '0.67rem',
+                      fontWeight: selected ? 800 : 600,
+                      cursor: 'pointer',
+                      border: selected ? '1px solid #d83a2f' : '1px solid var(--border-subtle)',
+                      background: selected ? 'var(--accent-crimson)' : 'rgba(32, 31, 29, 0.94)',
+                      color: selected ? '#f6f2e9' : 'var(--text-secondary)',
+                    }}
+                  >
+                    {opt.optionLabel} • {formatDistance(opt.totalMeters)}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {!googleMapsConfigured && (
         <div
@@ -2227,6 +3623,87 @@ export function KmcCampusMap({
                   </div>
                 </div>
                 <span className="badge badge-crimson">Route</span>
+              </button>
+            ))}
+
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
+              KMC Main Bldg — Ground Floor Only (G)
+            </div>
+            {MAIN_BLDG_DESTINATIONS.map((room) => (
+              <button
+                key={room.id}
+                type="button"
+                className="card"
+                style={{
+                  padding: '0.5rem 0.7rem',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  borderLeft: activeTarget?.id === room.id ? '3px solid var(--accent-crimson)' : undefined,
+                }}
+                onClick={() => handleSelectIndoorRoom(room)}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{room.name}</div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{room.signageCue}</div>
+                </div>
+                <span className="badge badge-crimson">G</span>
+              </button>
+            ))}
+
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
+              KMC Skill Center — Indoor Rooms (G / 1F / 2F)
+            </div>
+            {SKILL_CENTER_DESTINATIONS.map((room) => (
+              <button
+                key={room.id}
+                type="button"
+                className="card"
+                style={{
+                  padding: '0.5rem 0.7rem',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  borderLeft: activeTarget?.id === room.id ? '3px solid var(--accent-crimson)' : undefined,
+                }}
+                onClick={() => handleSelectIndoorRoom(room)}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{room.name}</div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{room.signageCue}</div>
+                </div>
+                <span className="badge badge-crimson">{room.floor === 0 ? 'G' : `${room.floor}F`}</span>
+              </button>
+            ))}
+
+            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
+              Sports Auditorium — Ground Floor Only (G)
+            </div>
+            {SPORTS_AUDITORIUM_DESTINATIONS.map((room) => (
+              <button
+                key={room.id}
+                type="button"
+                className="card"
+                style={{
+                  padding: '0.5rem 0.7rem',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  borderLeft: activeTarget?.id === room.id ? '3px solid var(--accent-crimson)' : undefined,
+                }}
+                onClick={() => handleSelectIndoorRoom(room)}
+              >
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{room.name}</div>
+                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{room.signageCue}</div>
+                </div>
+                <span className="badge badge-crimson">G</span>
               </button>
             ))}
           </div>

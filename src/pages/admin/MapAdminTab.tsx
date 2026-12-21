@@ -244,6 +244,7 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
   const [showSavedPins, setShowSavedPins] = useState(false);
   const [clickDropSurveyPin, setClickDropSurveyPin] = useState(false);
   const [surveyTag, setSurveyTag] = useState<SurveyTag>('');
+  const [surveyFloor, setSurveyFloor] = useState<'' | 'G' | '1F' | '2F' | '3F'>('');
   const [surveyLabel, setSurveyLabel] = useState('');
   const recordingWalkRef = useRef(false);
   recordingWalkRef.current = recordingWalk;
@@ -438,7 +439,13 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
     }
     lastPinDropRef.current = { lat: fixedLat, lng: fixedLng, at: now };
 
-    const cleanLabel = surveyLabel.trim();
+    const rawCleanLabel = surveyLabel.trim();
+    const cleanLabel =
+      surveyFloor && rawCleanLabel && !rawCleanLabel.startsWith(`[${surveyFloor}]`)
+        ? `[${surveyFloor}] ${rawCleanLabel}`
+        : surveyFloor && !rawCleanLabel
+        ? `[${surveyFloor}]`
+        : rawCleanLabel;
     const newPin: PersistedSurveyPin = {
       id: `sp-${now}-${Math.random().toString(36).slice(2, 6)}`,
       lat: fixedLat,
@@ -451,6 +458,7 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
     };
     setSurveyPins((prev) => [...prev, newPin]);
     setPendingMedia([]);
+    setSurveyLabel('');
     setPendingSurveyCoords({ lat: newPin.lat, lng: newPin.lng });
     const displayTag = newPin.tag ? `[${newPin.tag}]` : 'Untagged';
     setMsg(
@@ -1294,6 +1302,22 @@ export function MapAdminTab({ onBackToMenu }: { onBackToMenu?: () => void } = {}
               onChange={(e) => setSurveyLabel(e.target.value)}
               data-testid="survey-pin-label-input"
             />
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '0.68rem', color: 'var(--text-muted)', marginRight: '0.15rem' }}>Floor:</span>
+            {(['', 'G', '1F', '2F', '3F'] as const).map((fl) => (
+              <button
+                key={fl || 'none'}
+                type="button"
+                className={`btn ${surveyFloor === fl ? 'btn-primary' : 'btn-ghost'}`}
+                style={{ padding: '0.12rem 0.42rem', fontSize: '0.68rem' }}
+                onClick={() => setSurveyFloor(fl)}
+                data-testid={`survey-floor-chip-${fl || 'none'}`}
+              >
+                {fl || 'None'}
+              </button>
+            ))}
           </div>
 
           {/* Row 3: 1x5 Symbol-Only Media Capture & Pin Helpers */}

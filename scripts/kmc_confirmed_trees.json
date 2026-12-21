@@ -1,0 +1,532 @@
+[
+  {
+    "id": "tree-aud-ashoka-1",
+    "lat": 18.00202,
+    "lng": 79.59196,
+    "kind": "ashoka_column",
+    "radiusM": 1.85,
+    "heightM": 12.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Ashoka Row 1"
+  },
+  {
+    "id": "tree-aud-ashoka-2",
+    "lat": 18.00210,
+    "lng": 79.59201,
+    "kind": "ashoka_column",
+    "radiusM": 1.85,
+    "heightM": 12.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Ashoka Row 2"
+  },
+  {
+    "id": "tree-aud-ashoka-3",
+    "lat": 18.00218,
+    "lng": 79.59206,
+    "kind": "ashoka_column",
+    "radiusM": 1.85,
+    "heightM": 12.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Ashoka Row 3"
+  },
+  {
+    "id": "tree-aud-ashoka-4",
+    "lat": 18.00226,
+    "lng": 79.59211,
+    "kind": "ashoka_column",
+    "radiusM": 1.80,
+    "heightM": 12.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Ashoka Row 4"
+  },
+  {
+    "id": "tree-aud-neem-roadside-1",
+    "lat": 18.00214,
+    "lng": 79.59220,
+    "kind": "spreading_neem",
+    "radiusM": 4.8,
+    "heightM": 10.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Roadside Neem 1"
+  },
+  {
+    "id": "tree-aud-neem-lawn-2",
+    "lat": 18.00203,
+    "lng": 79.59224,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Lawn Neem 2"
+  },
+  {
+    "id": "tree-aud-neem-lawn-3",
+    "lat": 18.00192,
+    "lng": 79.59216,
+    "kind": "spreading_neem",
+    "radiusM": 4.5,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Lawn Neem 3"
+  },
+  {
+    "id": "tree-aud-neem-lawn-4",
+    "lat": 18.00206,
+    "lng": 79.59209,
+    "kind": "spreading_neem",
+    "radiusM": 4.2,
+    "heightM": 9.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Auditorium Lawn Neem 4"
+  },
+  {
+    "id": "tree-aud-neem-east-5",
+    "lat": 18.00206,
+    "lng": 79.59247,
+    "kind": "spreading_neem",
+    "radiusM": 4.1,
+    "heightM": 9.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Hostel Verge Neem East 1"
+  },
+  {
+    "id": "tree-aud-neem-east-6",
+    "lat": 18.00193,
+    "lng": 79.59254,
+    "kind": "spreading_neem",
+    "radiusM": 4.3,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-14-11-07.zip",
+    "label": "Hostel Verge Neem East 2"
+  },
+  {
+    "id": "tree-gate-union-neem-1",
+    "lat": 17.99749,
+    "lng": 79.58888,
+    "kind": "spreading_neem",
+    "radiusM": 4.6,
+    "heightM": 10.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Union Bank Portico Neem"
+  },
+  {
+    "id": "tree-gate-ave-neem-1",
+    "lat": 17.99788,
+    "lng": 79.58922,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Main Entrance Avenue Neem 1"
+  },
+  {
+    "id": "tree-gate-ave-neem-2",
+    "lat": 17.99828,
+    "lng": 79.58936,
+    "kind": "spreading_neem",
+    "radiusM": 4.3,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Main Entrance Avenue Neem 2"
+  },
+  {
+    "id": "tree-guesthouse-neem-1",
+    "lat": 17.99862,
+    "lng": 79.58922,
+    "kind": "spreading_neem",
+    "radiusM": 4.5,
+    "heightM": 10.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Guest House Forecourt Neem"
+  },
+  {
+    "id": "tree-guesthouse-neem-2",
+    "lat": 17.99874,
+    "lng": 79.58898,
+    "kind": "spreading_neem",
+    "radiusM": 4.2,
+    "heightM": 9.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Guest House West Neem"
+  },
+  {
+    "id": "tree-tb-eucalyptus-1",
+    "lat": 17.99916,
+    "lng": 79.58875,
+    "kind": "ashoka_column",
+    "radiusM": 2.0,
+    "heightM": 13.5,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "District TB Office Tall Eucalyptus 1"
+  },
+  {
+    "id": "tree-tb-eucalyptus-2",
+    "lat": 17.99914,
+    "lng": 79.58856,
+    "kind": "ashoka_column",
+    "radiusM": 1.9,
+    "heightM": 13.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "District TB Office Tall Eucalyptus 2"
+  },
+  {
+    "id": "tree-tb-neem-1",
+    "lat": 17.99916,
+    "lng": 79.58908,
+    "kind": "spreading_neem",
+    "radiusM": 4.3,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "District TB Office Canopy Neem"
+  },
+  {
+    "id": "tree-pmssy-curve-neem-1",
+    "lat": 17.99945,
+    "lng": 79.58765,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY SW Lawn Neem"
+  },
+  {
+    "id": "tree-pmssy-curve-neem-2",
+    "lat": 17.99962,
+    "lng": 79.58784,
+    "kind": "spreading_neem",
+    "radiusM": 4.2,
+    "heightM": 9.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY West Entrance Neem"
+  },
+  {
+    "id": "tree-pmssy-north-neem-1",
+    "lat": 18.00034,
+    "lng": 79.58892,
+    "kind": "spreading_neem",
+    "radiusM": 4.3,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY East Lawn Neem 1"
+  },
+  {
+    "id": "tree-pmssy-north-neem-2",
+    "lat": 18.00056,
+    "lng": 79.58896,
+    "kind": "spreading_neem",
+    "radiusM": 4.2,
+    "heightM": 9.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY East Lawn Neem 2"
+  },
+  {
+    "id": "tree-pmssy-palm-1",
+    "lat": 17.99982,
+    "lng": 79.58870,
+    "kind": "palm_royal",
+    "radiusM": 2.4,
+    "heightM": 9.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY Plaza Royal Palm 1"
+  },
+  {
+    "id": "tree-pmssy-palm-2",
+    "lat": 17.99974,
+    "lng": 79.58852,
+    "kind": "palm_royal",
+    "radiusM": 2.4,
+    "heightM": 9.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY Plaza Royal Palm 2"
+  },
+  {
+    "id": "tree-pmssy-palm-3",
+    "lat": 17.99976,
+    "lng": 79.58796,
+    "kind": "palm_royal",
+    "radiusM": 2.3,
+    "heightM": 8.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY Plaza Royal Palm 3"
+  },
+  {
+    "id": "tree-pmssy-palm-4",
+    "lat": 17.99994,
+    "lng": 79.58942,
+    "kind": "palm_royal",
+    "radiusM": 2.3,
+    "heightM": 9.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "PMSSY Avenue Royal Palm 4"
+  },
+  {
+    "id": "tree-nri-road-neem-1",
+    "lat": 17.99946,
+    "lng": 79.58986,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "NRI Approach Neem 1"
+  },
+  {
+    "id": "tree-nri-road-neem-2",
+    "lat": 17.99984,
+    "lng": 79.59008,
+    "kind": "spreading_neem",
+    "radiusM": 4.5,
+    "heightM": 10.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "NRI Approach Neem 2"
+  },
+  {
+    "id": "tree-nri-road-neem-3",
+    "lat": 17.99992,
+    "lng": 79.59026,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "NRI Approach Neem 3"
+  },
+  {
+    "id": "tree-nri-lawn-banyan-1",
+    "lat": 17.99954,
+    "lng": 79.59042,
+    "kind": "spreading_neem",
+    "radiusM": 5.0,
+    "heightM": 10.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "NRI Lawn Shade Tree 1"
+  },
+  {
+    "id": "tree-nri-lawn-banyan-2",
+    "lat": 17.99956,
+    "lng": 79.59058,
+    "kind": "spreading_neem",
+    "radiusM": 4.8,
+    "heightM": 10.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "NRI Lawn Shade Tree 2"
+  },
+  {
+    "id": "tree-nri-gate-tecoma",
+    "lat": 17.99935,
+    "lng": 79.59062,
+    "kind": "palm_royal",
+    "radiusM": 2.2,
+    "heightM": 8.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "NRI Gate Ornamental Palm"
+  },
+  {
+    "id": "tree-park-ashoka-arc-1",
+    "lat": 18.00036,
+    "lng": 79.59035,
+    "kind": "ashoka_column",
+    "radiusM": 1.8,
+    "heightM": 12.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park Ashoka Arc 1"
+  },
+  {
+    "id": "tree-park-ashoka-arc-2",
+    "lat": 18.00049,
+    "lng": 79.59031,
+    "kind": "ashoka_column",
+    "radiusM": 1.8,
+    "heightM": 12.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park Ashoka Arc 2"
+  },
+  {
+    "id": "tree-park-ashoka-arc-3",
+    "lat": 18.00062,
+    "lng": 79.59024,
+    "kind": "ashoka_column",
+    "radiusM": 1.8,
+    "heightM": 12.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park Ashoka Arc 3"
+  },
+  {
+    "id": "tree-park-ashoka-arc-4",
+    "lat": 18.00076,
+    "lng": 79.59032,
+    "kind": "ashoka_column",
+    "radiusM": 1.8,
+    "heightM": 11.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park Ashoka Arc 4"
+  },
+  {
+    "id": "tree-park-ashoka-arc-5",
+    "lat": 18.00088,
+    "lng": 79.59044,
+    "kind": "ashoka_column",
+    "radiusM": 1.8,
+    "heightM": 12.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park Ashoka Arc 5"
+  },
+  {
+    "id": "tree-park-fountain-neem-1",
+    "lat": 18.00052,
+    "lng": 79.59055,
+    "kind": "spreading_neem",
+    "radiusM": 4.6,
+    "heightM": 10.2,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Fountain Shade Neem West"
+  },
+  {
+    "id": "tree-park-fountain-neem-2",
+    "lat": 18.00062,
+    "lng": 79.59096,
+    "kind": "spreading_neem",
+    "radiusM": 4.6,
+    "heightM": 10.0,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Fountain Shade Neem East"
+  },
+  {
+    "id": "tree-park-south-neem-3",
+    "lat": 18.00038,
+    "lng": 79.59088,
+    "kind": "spreading_neem",
+    "radiusM": 4.2,
+    "heightM": 9.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park South Shade Neem"
+  },
+  {
+    "id": "tree-park-north-neem-4",
+    "lat": 18.00084,
+    "lng": 79.59082,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Central Park North Shade Neem"
+  },
+  {
+    "id": "tree-main-left-ashoka-1",
+    "lat": 18.00120,
+    "lng": 79.59074,
+    "kind": "ashoka_column",
+    "radiusM": 1.65,
+    "heightM": 12.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Main Building Porch Ashoka 1"
+  },
+  {
+    "id": "tree-main-left-ashoka-2",
+    "lat": 18.00122,
+    "lng": 79.59082,
+    "kind": "ashoka_column",
+    "radiusM": 1.65,
+    "heightM": 12.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Main Building Porch Ashoka 2"
+  },
+  {
+    "id": "tree-main-left-ashoka-3",
+    "lat": 18.00124,
+    "lng": 79.59090,
+    "kind": "ashoka_column",
+    "radiusM": 1.65,
+    "heightM": 12.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Main Building Porch Ashoka 3"
+  },
+  {
+    "id": "tree-main-palm-1",
+    "lat": 18.00116,
+    "lng": 79.59118,
+    "kind": "palm_royal",
+    "radiusM": 2.1,
+    "heightM": 8.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Main Building Porch Royal Palm"
+  },
+  {
+    "id": "tree-east-drive-neem-1",
+    "lat": 18.00145,
+    "lng": 79.59205,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "East Drive Shade Neem 1"
+  },
+  {
+    "id": "tree-east-drive-neem-2",
+    "lat": 18.00172,
+    "lng": 79.59225,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "East Drive Shade Neem 2"
+  },
+  {
+    "id": "tree-cricket-east-neem-1",
+    "lat": 18.00315,
+    "lng": 79.59160,
+    "kind": "spreading_neem",
+    "radiusM": 4.8,
+    "heightM": 10.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Cricket Ground East Boundary Neem"
+  },
+  {
+    "id": "tree-cricket-east-neem-2",
+    "lat": 18.00332,
+    "lng": 79.59164,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Cricket Ground NE Shade Neem"
+  },
+  {
+    "id": "tree-boys-verge-neem-1",
+    "lat": 18.00295,
+    "lng": 79.59195,
+    "kind": "spreading_neem",
+    "radiusM": 4.2,
+    "heightM": 9.4,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Boys Hostel Walk Shade Neem 1"
+  },
+  {
+    "id": "tree-boys-verge-neem-2",
+    "lat": 18.00270,
+    "lng": 79.59212,
+    "kind": "spreading_neem",
+    "radiusM": 4.4,
+    "heightM": 9.8,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Boys Hostel Gate Neem 1"
+  },
+  {
+    "id": "tree-boys-verge-neem-3",
+    "lat": 18.00250,
+    "lng": 79.59228,
+    "kind": "spreading_neem",
+    "radiusM": 4.3,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Boys Hostel Gate Neem 2"
+  },
+  {
+    "id": "tree-boys-verge-neem-4",
+    "lat": 18.00234,
+    "lng": 79.59240,
+    "kind": "spreading_neem",
+    "radiusM": 4.3,
+    "heightM": 9.6,
+    "sourceBundle": "kmc-footpath-walk-bundle-2026-12-21-07-32.zip",
+    "label": "Rayudu Hostel Approach Neem"
+  }
+]
