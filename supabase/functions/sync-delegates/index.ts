@@ -22,12 +22,25 @@ interface SourceDelegateRecord {
   payment_status?: string;
   is_food_eligible?: boolean;
   registered_events?: Array<{ id?: string; name: string; category?: string } | string>;
+  gender?: string;
+  avatar_style?: string;
   // Strictly isolated admin-only fields (optional)
   email?: string;
   phone?: string;
 }
 
+function deriveAvatarStyle(rec: SourceDelegateRecord): 'male' | 'female' | undefined {
+  const explicit = (rec.avatar_style ?? '').trim().toLowerCase();
+  if (explicit === 'male' || explicit === 'm') return 'male';
+  if (explicit === 'female' || explicit === 'f') return 'female';
+  const g = (rec.gender ?? '').trim().toLowerCase();
+  if (g === 'female' || g === 'f' || g === 'woman' || g === 'girl') return 'female';
+  if (g === 'male' || g === 'm' || g === 'man' || g === 'boy') return 'male';
+  return undefined;
+}
+
 async function computeSourceHash(rec: SourceDelegateRecord): Promise<string> {
+  const derivedAvatar = deriveAvatarStyle(rec);
   const canonical = JSON.stringify({
     external_record_id: rec.external_record_id,
     kriti_delegate_id: rec.kriti_delegate_id,
@@ -37,6 +50,7 @@ async function computeSourceHash(rec: SourceDelegateRecord): Promise<string> {
     payment_status: rec.payment_status ?? 'pending',
     is_food_eligible: Boolean(rec.is_food_eligible),
     registered_events: rec.registered_events ?? [],
+    ...(derivedAvatar ? { avatar_style: derivedAvatar } : {}),
   });
   const bytes = new TextEncoder().encode(canonical);
   const digest = await crypto.subtle.digest('SHA-256', bytes);
@@ -253,6 +267,8 @@ Deno.serve(async (req) => {
           continue;
         }
 
+        const derivedAvatar = deriveAvatarStyle(raw);
+
         if (!existing) {
           const { data: inserted, error: insErr } = await adminClient
             .from('delegates')
@@ -265,6 +281,7 @@ Deno.serve(async (req) => {
               payment_status: String(raw.payment_status ?? 'paid').trim(),
               is_food_eligible: deriveFoodEligibility(raw),
               registered_events: raw.registered_events ?? [],
+              ...(derivedAvatar ? { avatar_style: derivedAvatar } : {}),
               reconciliation_status: 'ok',
               source_hash: newHash,
               last_synced_at: new Date().toISOString(),
@@ -324,6 +341,7 @@ Deno.serve(async (req) => {
               payment_status: String(raw.payment_status ?? 'paid').trim(),
               is_food_eligible: deriveFoodEligibility(raw),
               registered_events: raw.registered_events ?? [],
+              ...(derivedAvatar ? { avatar_style: derivedAvatar } : {}),
               reconciliation_status: 'ok',
               source_hash: newHash,
               last_synced_at: new Date().toISOString(),

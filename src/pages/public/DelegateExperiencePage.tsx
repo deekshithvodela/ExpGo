@@ -18,6 +18,13 @@ import type {
   StampItem,
 } from '../../types/domain';
 import { KmcCampusMap } from '../../components/KmcCampusMap';
+import {
+  SubwayCoinShelf,
+  pickCoinEmblem,
+  type CoinMetalTier,
+  type SubwayCoinItem,
+} from '../../components/SubwayCoinShelf';
+import { parseDelegateCardFields, resolveDelegateCardVariant } from '../../utils/delegateCard';
 import { formatDurationMs } from '../../utils/qr';
 
 export function DelegateExperiencePage() {
@@ -32,6 +39,7 @@ export function DelegateExperiencePage() {
   const [mapLocations, setMapLocations] = useState<MapLocation[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [leaderboardCat, setLeaderboardCat] = useState<string>('overall');
+  const [activeTab, setActiveTab] = useState<'events' | 'stamps' | 'leaderboard'>('events');
   const [clueInputs, setClueInputs] = useState<Record<string, string>>({});
   const [clueFeedback, setClueFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [stampCodeInput, setStampCodeInput] = useState('');
@@ -143,25 +151,34 @@ export function DelegateExperiencePage() {
   return (
     <div className="plasma-shell" data-testid="delegate-experience-page">
       <header className="plasma-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-          <span className="badge badge-crimson">KRITI</span>
-          <strong style={{ fontSize: '0.88rem' }}>Kakatiya Medical College • Delegate Card</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+          <span className="badge badge-crimson" style={{ flexShrink: 0 }}>KRITI</span>
+          <strong
+            style={{
+              fontSize: '0.86rem',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            Delegate Pass
+          </strong>
         </div>
-        {experience?.status === 'ACTIVE' && (
+        {experience?.status === 'ACTIVE' && mapOpen && (
           <button
             type="button"
             className="btn btn-primary"
-            style={{ padding: '0.26rem 0.65rem', fontSize: '0.76rem' }}
-            onClick={() => setMapOpen((v) => !v)}
+            style={{ padding: '0.26rem 0.65rem', fontSize: '0.76rem', flexShrink: 0 }}
+            onClick={() => setMapOpen(false)}
             data-testid="topbar-toggle-map-btn"
           >
-            {mapOpen ? <ArrowLeft size={13} /> : <MapIcon size={13} />}
-            {mapOpen ? 'Back to Card' : 'Open Map'}
+            <ArrowLeft size={13} />
+            Back to Card
           </button>
         )}
       </header>
 
-      <main className="mobile-shell" style={{ flex: 1, width: '100%' }}>
+      <main className="mobile-shell delegate-card-shell" style={{ flex: 1, width: '100%' }}>
         {loading && (
           <div className="card" style={{ textAlign: 'center', padding: '2rem' }}>
             Loading Delegate Card...
@@ -205,316 +222,385 @@ export function DelegateExperiencePage() {
           </div>
         )}
 
-        {!loading && experience && experience.status === 'ACTIVE' && !mapOpen && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.9rem', minWidth: 0 }}>
-            {/* Static Delegate Details + Open Map Button */}
-            <div className="card-elevated">
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
-                <div>
-                  <span className="badge badge-crimson">DELEGATE PASS</span>
-                  <h1 style={{ margin: '0.4rem 0 0.15rem', fontSize: '1.3rem' }}>
-                    {experience.delegate.full_name}
-                  </h1>
-                  <div className="mono" style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>
-                    {experience.delegate.kriti_delegate_id}
-                  </div>
-                  <div style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginTop: '0.2rem' }}>
-                    {experience.delegate.institution || 'Kakatiya Medical College Delegate'}
-                  </div>
-                </div>
-                <div
-                  style={{
-                    background: 'var(--bg-inset)',
-                    border: '1px solid var(--border-subtle)',
-                    borderRadius: '4px',
-                    padding: '0.45rem 0.7rem',
-                    textAlign: 'center',
-                    flexShrink: 0,
-                  }}
-                >
-                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>SCORE</div>
-                  <div style={{ fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-primary)' }}>
-                    {experience.total_points}
-                  </div>
-                </div>
-              </div>
+        {!loading && experience && experience.status === 'ACTIVE' && !mapOpen && (() => {
+          const cardVariant = resolveDelegateCardVariant(experience.delegate);
+          const cardMeta = parseDelegateCardFields(experience.delegate);
 
-              {experience.delegate.public_bio && (
-                <p style={{ margin: '0.65rem 0 0', fontSize: '0.84rem', color: 'var(--text-secondary)' }}>
-                  {experience.delegate.public_bio}
-                </p>
-              )}
+          const registeredNames = new Set(
+            experience.delegate.registered_events.map((re) =>
+              (typeof re === 'string' ? re : re.name).trim().toLowerCase()
+            )
+          );
+
+          const eventCoinItems: SubwayCoinItem[] =
+            eventsCatalog.length > 0
+              ? eventsCatalog.map((ev, idx) => {
+                  const isReg = registeredNames.has(ev.title.trim().toLowerCase());
+                  const metal: CoinMetalTier = isReg ? (idx % 2 === 0 ? 'crimson' : 'gold') : 'locked';
+                  return {
+                    id: ev.id,
+                    title: ev.title,
+                    subtitle: ev.venue || ev.category,
+                    unlocked: isReg,
+                    metal,
+                    emblem: pickCoinEmblem(ev.title, ev.category, false),
+                    imageUrl: ev.image_url,
+                    detailMeta: isReg ? `Registered • ${ev.category}` : `Open Event • ${ev.category}`,
+                    detailDescription: ev.description || (ev.venue ? `Venue: ${ev.venue}` : undefined),
+                  };
+                })
+              : experience.delegate.registered_events.map((re, idx) => {
+                  const name = typeof re === 'string' ? re : re.name;
+                  const cat = typeof re === 'string' ? 'Registered' : re.category || 'Registered';
+                  return {
+                    id: `reg-ev-${idx}`,
+                    title: name,
+                    subtitle: cat,
+                    unlocked: true,
+                    metal: idx % 2 === 0 ? 'crimson' : 'gold',
+                    emblem: pickCoinEmblem(name, cat, false),
+                    detailMeta: `Registered • ${cat}`,
+                  };
+                });
+
+          const rarityToMetal = (rarity: string): CoinMetalTier => {
+            switch (rarity.toLowerCase()) {
+              case 'legendary':
+                return 'crimson';
+              case 'epic':
+                return 'gold';
+              case 'rare':
+                return 'silver';
+              default:
+                return 'bronze';
+            }
+          };
+
+          const stampSource = allStamps.length > 0 ? allStamps : experience.collected_stamps;
+          const stampCoinItems: SubwayCoinItem[] = stampSource.map((stamp) => {
+            const collected = experience.collected_stamps.find((c) => c.slug === stamp.slug);
+            return {
+              id: stamp.slug,
+              title: stamp.title,
+              subtitle: collected ? stamp.rarity.toUpperCase() : `Locked • ${stamp.rarity}`,
+              unlocked: Boolean(collected),
+              metal: collected ? rarityToMetal(stamp.rarity) : 'locked',
+              emblem: pickCoinEmblem(stamp.title, stamp.icon_key, true),
+              imageUrl: stamp.image_url,
+              detailMeta: collected
+                ? `Collected Stamp • ${stamp.rarity}`
+                : `Locked Stamp • ${stamp.rarity}`,
+              detailDescription: stamp.description,
+            };
+          });
+
+          return (
+          <div className="delegate-pass-layout">
+            {/* Pixel Collector Delegate ID Pass */}
+            <div className="collector-pass-wrap" data-testid="collector-pass-card">
+              <div className="collector-pass-frame">
+                <div className="collector-pass-inner">
+                  <div className="collector-header-bar">
+                    <div className="collector-brand-word">
+                      kriti<span className="collector-brand-dot">.</span>
+                    </div>
+                    <div className="collector-header-dots" aria-hidden="true">
+                      <span className="collector-dot-dark" />
+                      <span className="collector-dot-dark" />
+                      <span className="collector-dot-light" />
+                    </div>
+                  </div>
+
+                  <div className="collector-art-box">
+                    <img
+                      src={`${import.meta.env.BASE_URL}cards/hero-${cardVariant}.webp`}
+                      alt={`KRITI 2027 ${cardVariant === 'female' ? 'Female' : 'Male'} Delegate Card Artwork`}
+                      className="collector-art-img"
+                    />
+                  </div>
+
+                  <div className="collector-id-section">
+                    <div className="collector-name-row">
+                      <h1 className="collector-delegate-name">{experience.delegate.full_name}</h1>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span className="collector-delegate-id">
+                          {experience.delegate.kriti_delegate_id}
+                        </span>
+                        <span className="collector-art-score-pill" data-testid="collector-score-pill">
+                          {experience.total_points} XP
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="collector-meta-grid">
+                      <div>
+                        <div className="collector-meta-label">COLLEGE</div>
+                        <div className="collector-meta-val">{cardMeta.college}</div>
+                      </div>
+                      <div>
+                        <div className="collector-meta-label">COURSE</div>
+                        <div className="collector-meta-val">{cardMeta.course}</div>
+                      </div>
+                      <div>
+                        <div className="collector-meta-label">CITY</div>
+                        <div className="collector-meta-val">{cardMeta.city}</div>
+                      </div>
+                      <div>
+                        <div className="collector-meta-label">CATEGORY</div>
+                        <div className="collector-meta-val collector-meta-val-crimson">
+                          {cardMeta.category}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="collector-class-footer">
+                      <span>&#10022;</span>
+                      <span>DELEGATE CLASS</span>
+                      <strong>ACTIVE</strong>
+                      <span>&#10022;</span>
+                    </div>
+                  </div>
+                </div>
+                <span className="collector-bottom-gem" aria-hidden="true" />
+              </div>
 
               <button
                 type="button"
-                className="btn btn-primary btn-xl"
-                style={{ marginTop: '0.9rem' }}
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '0.78rem 1rem', fontSize: '0.92rem', marginTop: '1.1rem' }}
                 onClick={() => setMapOpen(true)}
                 data-testid="open-campus-map-btn"
               >
-                <MapIcon size={19} />
+                <MapIcon size={18} />
                 Open Campus Map (Nav &amp; Overview)
               </button>
             </div>
 
-            {/* Registered & Configured Events (Placeholder Images Supported) */}
-            <div className="card">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.7rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700 }}>
-                  <Calendar size={16} color="var(--accent-crimson)" />
-                  <span>Events &amp; Registrations</span>
-                </div>
-                <span className="badge badge-cream">
-                  {experience.delegate.registered_events.length} Registered
-                </span>
+            {/* Segmented Cabinet: Events | Stamps & Claim | Leaderboard */}
+            <div className="delegate-cabinet-col">
+              <div className="delegate-seg-tabs" role="tablist" aria-label="Delegate Sections">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'events'}
+                  className={`delegate-seg-tab ${activeTab === 'events' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('events')}
+                  data-testid="delegate-tab-events"
+                >
+                  <Calendar size={14} />
+                  <span>Events</span>
+                  <span className="delegate-seg-count">
+                    {experience.delegate.registered_events.length}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'stamps'}
+                  className={`delegate-seg-tab ${activeTab === 'stamps' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('stamps')}
+                  data-testid="delegate-tab-stamps"
+                >
+                  <Award size={14} />
+                  <span>Stamps</span>
+                  <span className="delegate-seg-count">
+                    {experience.collected_stamps.length}/{Math.max(allStamps.length, experience.collected_stamps.length)}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'leaderboard'}
+                  className={`delegate-seg-tab ${activeTab === 'leaderboard' ? 'active' : ''}`}
+                  onClick={() => setActiveTab('leaderboard')}
+                  data-testid="delegate-tab-leaderboard"
+                >
+                  <Trophy size={14} />
+                  <span>Ranks</span>
+                </button>
               </div>
 
-              {eventsCatalog.length > 0 ? (
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 145px), 1fr))', gap: '0.6rem' }}>
-                  {eventsCatalog.map((ev) => {
-                    const isReg = experience.delegate.registered_events.some((re) => {
-                      const name = typeof re === 'string' ? re : re.name;
-                      return name.toLowerCase() === ev.title.toLowerCase();
-                    });
-                    return (
-                      <div
-                        key={ev.id}
-                        className="card"
-                        style={{
-                          padding: '0.6rem',
-                          borderLeft: isReg ? '3px solid var(--accent-crimson)' : undefined,
-                          opacity: isReg ? 1 : 0.62,
-                        }}
-                      >
-                        <img
-                          src={ev.image_url || `${import.meta.env.BASE_URL}placeholders/event-placeholder.svg`}
-                          alt={ev.title}
-                          style={{
-                            width: '100%',
-                            height: 74,
-                            objectFit: 'contain',
-                            background: 'var(--bg-inset)',
-                            borderRadius: '3px',
-                            marginBottom: '0.45rem',
-                          }}
-                        />
-                        <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{ev.title}</div>
-                        <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                          {ev.venue || ev.category}
-                        </div>
-                        <span
-                          className={`badge ${isReg ? 'badge-emerald' : ''}`}
-                          style={{ marginTop: '0.35rem', fontSize: '0.64rem' }}
-                        >
-                          {isReg ? 'Registered' : ev.category}
-                        </span>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                  {experience.delegate.registered_events.map((ev, idx) => (
-                    <span key={idx} className="badge badge-cream">
-                      {typeof ev === 'string' ? ev : ev.name}
+              {activeTab === 'events' && (
+                <div className="card" style={{ padding: '1rem' }} data-testid="delegate-panel-events">
+                  <div className="cabinet-section-head">
+                    <div className="cabinet-section-title">
+                      <Calendar size={15} color="var(--accent-crimson)" />
+                      <span>Events &amp; Registrations</span>
+                    </div>
+                    <span className="badge badge-cream" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      {experience.delegate.registered_events.length} Registered
                     </span>
-                  ))}
+                  </div>
+
+                  <SubwayCoinShelf
+                    items={eventCoinItems}
+                    emptyMessage="No events configured yet."
+                    testIdPrefix="event-coin"
+                  />
                 </div>
               )}
-            </div>
 
-            {/* Stamps Collected at Game Stalls & Hotspots */}
-            <div className="card">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.7rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700 }}>
-                  <Award size={16} color="var(--accent-crimson)" />
-                  <span>Stamps Collected (Stalls &amp; Hotspots)</span>
-                </div>
-                <span className="badge badge-cream">
-                  {experience.collected_stamps.length} / {Math.max(allStamps.length, experience.collected_stamps.length)}
-                </span>
-              </div>
-
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 140px), 1fr))', gap: '0.6rem' }}>
-                {(allStamps.length > 0 ? allStamps : experience.collected_stamps).map((stamp) => {
-                  const collected = experience.collected_stamps.find((c) => c.slug === stamp.slug);
-                  return (
-                    <div
-                      key={stamp.slug}
-                      className="card"
-                      style={{
-                        padding: '0.6rem',
-                        textAlign: 'center',
-                        opacity: collected ? 1 : 0.45,
-                        borderLeft: collected ? '3px solid var(--accent-crimson)' : undefined,
-                      }}
-                    >
-                      <img
-                        src={stamp.image_url || `${import.meta.env.BASE_URL}placeholders/stamp-placeholder.svg`}
-                        alt={stamp.title}
-                        width={64}
-                        height={64}
-                        style={{
-                          objectFit: 'contain',
-                          borderRadius: '50%',
-                          marginBottom: '0.35rem',
-                          filter: collected ? 'none' : 'grayscale(100%)',
-                        }}
-                      />
-                      <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{stamp.title}</div>
-                      <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)' }}>
-                        {collected ? 'Collected' : 'Locked'} • {stamp.rarity}
-                      </div>
+              {activeTab === 'stamps' && (
+                <div className="card" style={{ padding: '1rem' }} data-testid="delegate-panel-stamps">
+                  <div className="cabinet-section-head">
+                    <div className="cabinet-section-title">
+                      <Award size={15} color="var(--accent-crimson)" />
+                      <span>Stamps &amp; Collectibles</span>
                     </div>
-                  );
-                })}
-              </div>
-
-              <div style={{ marginTop: '0.8rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.75rem' }}>
-                <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: '0.4rem' }}>
-                  Enter Stamp Code
-                </div>
-                {stampCodeFeedback && (
-                  <div
-                    className={`alert-banner ${stampCodeFeedback.ok ? 'alert-ok' : 'alert-error'}`}
-                    style={{ marginBottom: '0.5rem' }}
-                    data-testid="delegate-stamp-code-feedback"
-                  >
-                    {stampCodeFeedback.text}
+                    <span className="badge badge-cream" style={{ whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      {experience.collected_stamps.length} / {Math.max(allStamps.length, experience.collected_stamps.length)}
+                    </span>
                   </div>
-                )}
-                <form
-                  onSubmit={handleStampCodeClaim}
-                  style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}
-                  data-testid="delegate-stamp-code-form"
-                >
-                  <input
-                    className="input mono"
-                    style={{ flex: '1 1 160px' }}
-                    placeholder="Stamp claim code (e.g., KMC2026)"
-                    value={stampCodeInput}
-                    onChange={(e) => setStampCodeInput(e.target.value.toUpperCase())}
-                    data-testid="delegate-stamp-code-input"
+
+                  <SubwayCoinShelf
+                    items={stampCoinItems}
+                    emptyMessage="No stamps configured yet."
+                    testIdPrefix="stamp-coin"
                   />
-                  <button type="submit" className="btn btn-primary" data-testid="delegate-stamp-code-btn">
-                    Redeem Stamp
-                  </button>
-                </form>
-              </div>
 
-              {experience.clue_activities.length > 0 && (
-                <div style={{ marginTop: '0.85rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.75rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, fontSize: '0.86rem', marginBottom: '0.5rem' }}>
-                    <Flame size={15} color="var(--accent-crimson)" /> Hotspot Clue Check-In
-                  </div>
-                  {clueFeedback && (
-                    <div
-                      className={`alert-banner ${clueFeedback.ok ? 'alert-ok' : 'alert-error'}`}
-                      style={{ marginBottom: '0.55rem' }}
-                      data-testid="delegate-clue-feedback"
+                  <div style={{ marginTop: '1rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.85rem' }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: '0.45rem' }}>
+                      Enter Stamp Code
+                    </div>
+                    {stampCodeFeedback && (
+                      <div
+                        className={`alert-banner ${stampCodeFeedback.ok ? 'alert-ok' : 'alert-error'}`}
+                        style={{ marginBottom: '0.55rem' }}
+                        data-testid="delegate-stamp-code-feedback"
+                      >
+                        {stampCodeFeedback.text}
+                      </div>
+                    )}
+                    <form
+                      onSubmit={handleStampCodeClaim}
+                      style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}
+                      data-testid="delegate-stamp-code-form"
                     >
-                      {clueFeedback.text}
+                      <input
+                        className="input mono"
+                        style={{ flex: '1 1 160px' }}
+                        placeholder="Stamp claim code (e.g., KMC2026)"
+                        value={stampCodeInput}
+                        onChange={(e) => setStampCodeInput(e.target.value.toUpperCase())}
+                        data-testid="delegate-stamp-code-input"
+                      />
+                      <button type="submit" className="btn btn-primary" data-testid="delegate-stamp-code-btn">
+                        Redeem Stamp
+                      </button>
+                    </form>
+                  </div>
+
+                  {experience.clue_activities.length > 0 && (
+                    <div style={{ marginTop: '0.95rem', borderTop: '1px solid var(--border-subtle)', paddingTop: '0.85rem' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, fontSize: '0.86rem', marginBottom: '0.5rem' }}>
+                        <Flame size={15} color="var(--accent-crimson)" /> Hotspot Clue Check-In
+                      </div>
+                      {clueFeedback && (
+                        <div
+                          className={`alert-banner ${clueFeedback.ok ? 'alert-ok' : 'alert-error'}`}
+                          style={{ marginBottom: '0.55rem' }}
+                          data-testid="delegate-clue-feedback"
+                        >
+                          {clueFeedback.text}
+                        </div>
+                      )}
+                      <div style={{ display: 'grid', gap: '0.5rem' }}>
+                        {experience.clue_activities.map((act) => (
+                          <form
+                            key={act.id}
+                            onSubmit={(e) => handleClueClaim(act.id, e)}
+                            style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}
+                          >
+                            <span style={{ fontSize: '0.8rem', flex: '1 1 180px' }}>
+                              <strong>{act.title}</strong> (+{act.points} XP)
+                            </span>
+                            <input
+                              className="input mono"
+                              style={{ flex: '1 1 130px' }}
+                              placeholder="Clue code"
+                              value={clueInputs[act.id] ?? ''}
+                              onChange={(e) =>
+                                setClueInputs((prev) => ({ ...prev, [act.id]: e.target.value }))
+                              }
+                            />
+                            <button type="submit" className="btn btn-primary">
+                              Claim
+                            </button>
+                          </form>
+                        ))}
+                      </div>
                     </div>
                   )}
-                  <div style={{ display: 'grid', gap: '0.5rem' }}>
-                    {experience.clue_activities.map((act) => (
-                      <form
-                        key={act.id}
-                        onSubmit={(e) => handleClueClaim(act.id, e)}
-                        style={{ display: 'flex', gap: '0.45rem', alignItems: 'center', flexWrap: 'wrap' }}
-                      >
-                        <span style={{ fontSize: '0.8rem', flex: '1 1 180px' }}>
-                          <strong>{act.title}</strong> (+{act.points} XP)
-                        </span>
-                        <input
-                          className="input mono"
-                          style={{ flex: '1 1 130px' }}
-                          placeholder="Clue code"
-                          value={clueInputs[act.id] ?? ''}
-                          onChange={(e) =>
-                            setClueInputs((prev) => ({ ...prev, [act.id]: e.target.value }))
-                          }
-                        />
-                        <button type="submit" className="btn btn-primary">
-                          Claim
-                        </button>
-                      </form>
-                    ))}
-                  </div>
                 </div>
               )}
-            </div>
 
-            {/* Leaderboard of Mini-Games / KRITI Leaderboard */}
-            <div className="card">
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  flexWrap: 'wrap',
-                  gap: '0.5rem',
-                  marginBottom: '0.7rem',
-                }}
-              >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontWeight: 700 }}>
-                  <Trophy size={16} color="var(--accent-crimson)" />
-                  <span>KRITI Leaderboard</span>
-                </div>
-                <select
-                  className="select"
-                  style={{ width: 'auto', maxWidth: '100%' }}
-                  value={leaderboardCat}
-                  onChange={(e) => setLeaderboardCat(e.target.value)}
-                >
-                  <option value="overall">Overall XP</option>
-                  <option value="mini-games">Mini-Games</option>
-                  <option value="speed-trials">Timed Trials (Fastest)</option>
-                  <option value="treasure-hunt">Treasure Hunt</option>
-                </select>
-              </div>
-              {leaderboard.length === 0 ? (
-                <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', margin: 0 }}>
-                  No scores recorded in this category yet.
-                </p>
-              ) : (
-                <div style={{ display: 'grid', gap: '0.4rem' }}>
-                  {leaderboard.map((row) => {
-                    const isSelf = row.kriti_delegate_id === experience.delegate.kriti_delegate_id;
-                    return (
-                      <div
-                        key={row.kriti_delegate_id}
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
-                          padding: '0.5rem 0.65rem',
-                          borderRadius: '4px',
-                          background: 'var(--bg-elevated)',
-                          borderLeft: isSelf ? '3px solid var(--accent-crimson)' : '3px solid transparent',
-                        }}
-                      >
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                          <span className="badge badge-cream">#{row.rank}</span>
-                          <div>
-                            <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>{row.full_name}</div>
-                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                              {row.institution} • {row.stamp_count} stamps
+              {activeTab === 'leaderboard' && (
+                <div className="card" style={{ padding: '1rem' }} data-testid="delegate-panel-leaderboard">
+                  <div
+                    className="cabinet-section-head"
+                    style={{ flexWrap: 'wrap' }}
+                  >
+                    <div className="cabinet-section-title">
+                      <Trophy size={15} color="var(--accent-crimson)" />
+                      <span>KRITI Leaderboard</span>
+                    </div>
+                    <select
+                      className="select"
+                      style={{ width: 'auto', maxWidth: '100%' }}
+                      value={leaderboardCat}
+                      onChange={(e) => setLeaderboardCat(e.target.value)}
+                    >
+                      <option value="overall">Overall XP</option>
+                      <option value="mini-games">Mini-Games</option>
+                      <option value="speed-trials">Timed Trials (Fastest)</option>
+                      <option value="treasure-hunt">Treasure Hunt</option>
+                    </select>
+                  </div>
+                  {leaderboard.length === 0 ? (
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', margin: 0 }}>
+                      No scores recorded in this category yet.
+                    </p>
+                  ) : (
+                    <div style={{ display: 'grid', gap: '0.45rem' }}>
+                      {leaderboard.map((row) => {
+                        const isSelf = row.kriti_delegate_id === experience.delegate.kriti_delegate_id;
+                        return (
+                          <div
+                            key={row.kriti_delegate_id}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: '0.55rem 0.7rem',
+                              borderRadius: '4px',
+                              background: 'var(--bg-elevated)',
+                              borderLeft: isSelf ? '3px solid var(--accent-crimson)' : '3px solid transparent',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+                              <span className="badge badge-cream">#{row.rank}</span>
+                              <div>
+                                <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>{row.full_name}</div>
+                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                                  {row.institution} • {row.stamp_count} stamps
+                                </div>
+                              </div>
                             </div>
+                            <strong style={{ color: 'var(--text-primary)' }}>
+                              {row.best_time_ms ? `${formatDurationMs(row.best_time_ms)} • ` : ''}
+                              {row.total_points} XP
+                            </strong>
                           </div>
-                        </div>
-                        <strong style={{ color: 'var(--text-primary)' }}>
-                          {row.best_time_ms ? `${formatDurationMs(row.best_time_ms)} • ` : ''}
-                          {row.total_points} XP
-                        </strong>
-                      </div>
-                    );
-                  })}
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
       </main>
     </div>
   );

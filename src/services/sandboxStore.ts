@@ -1809,6 +1809,14 @@ export async function sandboxInvokeFunction(fnName: string, body: Record<string,
       }
       const existing = state.delegates.find((d) => d.external_record_id === extId);
       const hash = JSON.stringify(raw);
+      const rawRec = raw as Record<string, unknown>;
+      const rawStyle = String(rawRec.avatar_style ?? rawRec.gender ?? '').trim().toLowerCase();
+      const mappedAvatar =
+        rawStyle === 'female' || rawStyle === 'f'
+          ? 'female'
+          : rawStyle === 'male' || rawStyle === 'm'
+          ? 'male'
+          : undefined;
       if (!existing) {
         state.delegates.push({
           id: uuid(),
@@ -1817,7 +1825,7 @@ export async function sandboxInvokeFunction(fnName: string, body: Record<string,
           full_name: fullName,
           institution: String(raw.institution ?? ''),
           public_bio: '',
-          avatar_style: 'classic',
+          avatar_style: mappedAvatar ?? 'classic',
           registration_status: String(raw.registration_status ?? 'confirmed'),
           payment_status: String(raw.payment_status ?? 'paid'),
           is_food_eligible: raw.is_food_eligible !== undefined ? Boolean(raw.is_food_eligible) : true,
@@ -1835,6 +1843,7 @@ export async function sandboxInvokeFunction(fnName: string, body: Record<string,
         existing.institution = String(raw.institution ?? existing.institution);
         existing.registration_status = String(raw.registration_status ?? existing.registration_status);
         existing.payment_status = String(raw.payment_status ?? existing.payment_status);
+        if (mappedAvatar) existing.avatar_style = mappedAvatar;
         if (raw.is_food_eligible !== undefined) existing.is_food_eligible = Boolean(raw.is_food_eligible);
         if (raw.registered_events) existing.registered_events = raw.registered_events as string[];
         existing.source_hash = hash;

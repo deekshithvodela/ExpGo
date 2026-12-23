@@ -8,6 +8,14 @@ import { LandingPage } from '../../src/pages/public/LandingPage';
 import { RoleLoginPage } from '../../src/pages/public/RoleLoginPage';
 import { ErrorBoundary } from '../../src/components/ErrorBoundary';
 
+function collectFiles(target: string): string[] {
+  if (!fs.existsSync(target)) return [];
+  if (fs.statSync(target).isFile()) return [target];
+  return fs.readdirSync(target, { withFileTypes: true }).flatMap((entry) =>
+    collectFiles(path.join(target, entry.name))
+  );
+}
+
 describe('UI & Security Static Guarantees', () => {
   it('renders LandingPage with a single unified portal directory (zero duplicate cards)', () => {
     render(
@@ -51,44 +59,26 @@ describe('UI & Security Static Guarantees', () => {
     expect(screen.getByTestId('safe-child')).toHaveTextContent('OK');
   });
 
-  it('never references SUPABASE_SERVICE_ROLE_KEY or REGISTRATION_DB_URL in src/', () => {
-    const srcDir = path.resolve(__dirname, '../../src');
-    const walk = (dir: string): string[] =>
-      fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-        const full = path.join(dir, entry.name);
-        return entry.isDirectory() ? walk(full) : [full];
-      });
-    const files = walk(srcDir);
-    for (const file of files) {
-      const content = fs.readFileSync(file, 'utf8');
-      expect(content).not.toContain('SERVICE_ROLE_KEY');
-      expect(content).not.toContain('REGISTRATION_DB_URL');
-      expect(content).not.toContain('REGISTRATION_API_TOKEN');
-    }
-  });
-
-  it('contains zero local developer machine paths across src/, docs/, and PROJECT_STATE.md', () => {
-    const roots = [
-      path.resolve(__dirname, '../../src'),
-      path.resolve(__dirname, '../../docs'),
+  it('contains zero server secrets in src/ and zero developer machine paths across src/, docs/, tests/, and PROJECT_STATE.md', () => {
+    const repoRoot = path.resolve(__dirname, '../..');
+    const srcFiles = collectFiles(path.join(repoRoot, 'src'));
+    const allChecked = [
+      ...srcFiles,
+      ...collectFiles(path.join(repoRoot, 'docs')),
+      ...collectFiles(path.join(repoRoot, 'tests')),
+      ...collectFiles(path.join(repoRoot, 'PROJECT_STATE.md')),
     ];
-    const collect = (target: string): string[] => {
-      if (!fs.existsSync(target)) return [];
-      const stat = fs.statSync(target);
-      if (stat.isFile()) return [target];
-      return fs.readdirSync(target, { withFileTypes: true }).flatMap((entry) => {
-        const full = path.join(target, entry.name);
-        return entry.isDirectory() ? collect(full) : [full];
-      });
-    };
-    const files = [
-      ...roots.flatMap(collect),
-      path.resolve(__dirname, '../../PROJECT_STATE.md'),
-    ];
+    const srcSet = new Set(srcFiles);
     const pathPattern = /\/home\/[a-z0-9_-]+\/|file:\/\/\/home\/|C:\\Users\\|\/Users\/[a-z0-9_-]+\//i;
-    for (const file of files) {
+
+    for (const file of allChecked) {
       const content = fs.readFileSync(file, 'utf8');
       expect(content, `Machine path leak detected in ${file}`).not.toMatch(pathPattern);
+      if (srcSet.has(file)) {
+        expect(content).not.toContain('SERVICE_ROLE_KEY');
+        expect(content).not.toContain('REGISTRATION_DB_URL');
+        expect(content).not.toContain('REGISTRATION_API_TOKEN');
+      }
     }
   });
 });

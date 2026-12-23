@@ -17,6 +17,8 @@ export default defineConfig({
         'pwa-512x512.svg',
         'placeholders/event-placeholder.svg',
         'placeholders/stamp-placeholder.svg',
+        'cards/hero-male.webp',
+        'cards/hero-female.webp',
       ],
       manifest: {
         name: 'KRITI Delegate Experience Platform',
@@ -43,7 +45,7 @@ export default defineConfig({
         ],
       },
       workbox: {
-        globPatterns: ['**/*.{js,mjs,css,html}'],
+        globPatterns: ['**/*.{js,mjs,css,html,webp}'],
         navigateFallback: `${basePath}index.html`,
         navigateFallbackDenylist: [/^\/api\//, /^\/functions\//, /^\/rest\//, /^\/auth\//],
         runtimeCaching: [
@@ -67,6 +69,9 @@ export default defineConfig({
           if (!id.includes('node_modules')) return undefined;
           if (id.includes('maplibre-gl') || id.includes('@vis.gl/react-google-maps')) {
             return 'vendor-maps';
+          }
+          if (id.includes('three')) {
+            return 'vendor-three';
           }
           if (id.includes('html5-qrcode') || id.includes('qrcode')) {
             return 'vendor-qr';

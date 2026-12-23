@@ -1,0 +1,166 @@
+import { Box3, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import {
+  KMC_BUILDING_LABELS_GEOJSON,
+  KMC_CAMPUS_BUILDINGS_GEOJSON,
+  KMC_CAMPUS_ROADS_GEOJSON,
+  KMC_CAMPUS_SIGNAGE_GEOJSON,
+  KMC_CAMPUS_TREES_META,
+  KMC_CAMPUS_TREE_CANOPIES_LOWER_GEOJSON,
+  KMC_CAMPUS_TREE_CANOPIES_UPPER_GEOJSON,
+  KMC_CAMPUS_TREE_TRUNKS_GEOJSON,
+  KMC_CAMPUS_TURF_GEOJSON,
+  KMC_NAVIGABLE_CAMPUS_POLYGON,
+  KMC_ROAD_EDGES,
+  KMC_ROAD_NODES,
+  KMC_VISUAL_CAMPUS_POLYGON,
+} from '../../src/data/kmcCampusGeoJson';
+import { isInsideKmcCampus, isInsideVisualKmcCampus } from '../../src/hooks/useCampusNavigation';
+import {
+  KALA_THORANAM_COORDS,
+  KMC_CAMPUS_OVERVIEW_BOUNDS,
+  buildKakatiyaThoranamGroup,
+} from '../../src/utils/thoranam3dLayer';
+
+describe('KMC Campus GeoJSON & Landmark Integrity', () => {
+  it('enforces clean campus polygons, required landmarks, and boundary exclusion in one pass', () => {
+    expect(KMC_NAVIGABLE_CAMPUS_POLYGON.length).toBeGreaterThanOrEqual(10);
+    expect(KMC_VISUAL_CAMPUS_POLYGON.length).toBeGreaterThanOrEqual(10);
+    expect(KMC_CAMPUS_BUILDINGS_GEOJSON.features.length).toBe(45);
+    expect(KMC_BUILDING_LABELS_GEOJSON.features.length).toBeGreaterThanOrEqual(15);
+
+    const byName = new Map<string, (typeof KMC_CAMPUS_BUILDINGS_GEOJSON.features)[number]>();
+    const allowedSouth = new Set([
+      'Union Bank',
+      'Government College of Nursing',
+      'KMC Guest House',
+      'District TB Control Office',
+    ]);
+
+    for (const feat of KMC_CAMPUS_BUILDINGS_GEOJSON.features) {
+      const name = feat.properties.name;
+      byName.set(name, feat);
+      expect(name.toLowerCase()).not.toMatch(/jail|prison/);
+      expect((feat.properties as Record<string, unknown>).campusScope).toBeUndefined();
+      expect(name.includes('Kakatiya Multispeciality')).toBe(false);
+      expect(name.includes('Kala Thoranam Pier')).toBe(false);
+      expect(name).not.toBe('District TB Control Office Annex');
+
+      const ring = feat.geometry.coordinates[0];
+      const cx = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+      const cy = ring.reduce((s, p) => s + p[1], 0) / ring.length;
+      expect(isInsideVisualKmcCampus(cy, cx)).toBe(true);
+      expect(cx >= 79.59312 && cy >= 18.0).toBe(false);
+      if (!allowedSouth.has(name) && !name.includes('MGMSS')) {
+        expect(cx >= 79.58912 && cy < 17.9989).toBe(false);
+      }
+    }
+
+    for (const reqName of [
+      'KMC Skill Center',
+      'Sports Auditorium',
+      'NRI Alumni Auditorium',
+      'MRU (Multidisciplinary Research Unit)',
+      'Post Office',
+      'Gymkhana (G) / Student Body Room (1F)',
+      'KMC Guest House',
+      'District TB Control Office',
+      'KMC Super Speciality Hospital (PMSSY)',
+      'PMSSY Glass Atrium',
+      'Government College of Nursing',
+      'Union Bank',
+      'Mahatma Gandhi Memorial Super Speciality Hospital (MGMSS)',
+      'MGMSS 24-Storey Main Tower',
+      'I ♥ KMC Signage Plinth',
+      'KMC Kakatiya Kala Thoranam',
+    ]) {
+      expect(byName.has(reqName)).toBe(true);
+    }
+
+    expect(byName.get('KMC Skill Center')!.properties.color).toBe('#dcd0bc');
+    expect(byName.get('MGMSS 24-Storey Main Tower')!.properties.height).toBeGreaterThanOrEqual(75);
+    expect(byName.get('I ♥ KMC Signage Plinth')!.properties.height).toBeLessThanOrEqual(0.4);
+    expect(byName.get('KMC Kakatiya Kala Thoranam')!.properties.height).toBeLessThanOrEqual(0.3);
+
+    const nursingRing = byName.get('Government College of Nursing')!.geometry.coordinates[0];
+    const nursingLat = nursingRing.reduce((s, p) => s + p[1], 0) / nursingRing.length;
+    const nursingLng = nursingRing.reduce((s, p) => s + p[0], 0) / nursingRing.length;
+    expect(nursingLng).toBeCloseTo(79.5937, 3);
+    expect(nursingLat).toBeCloseTo(17.9988, 3);
+    expect(isInsideKmcCampus(nursingLat, nursingLng)).toBe(true);
+
+    const pmssyRing = byName.get('KMC Super Speciality Hospital (PMSSY)')!.geometry.coordinates[0];
+    expect(Math.min(...pmssyRing.map((p) => p[1]))).toBeGreaterThanOrEqual(17.99985);
+    expect(Math.max(...pmssyRing.map((p) => p[1]))).toBeLessThanOrEqual(18.0007);
+
+    for (const lbl of KMC_BUILDING_LABELS_GEOJSON.features) {
+      expect(lbl.properties.label.toLowerCase()).not.toMatch(/jail|prison|outside kmc/);
+    }
+    expect(KMC_BUILDING_LABELS_GEOJSON.features.some((f) => f.properties.label === 'Main Gate Inward')).toBe(true);
+    expect(KMC_BUILDING_LABELS_GEOJSON.features.some((f) => f.properties.label === 'Main Gate Outward')).toBe(true);
+  });
+
+  it('maintains valid turf, multi-tier trees, signage letters, and road graph exclusions', () => {
+    const groundsFeat = KMC_CAMPUS_TURF_GEOJSON.features.find((f) => f.properties.kind === 'grounds');
+    const turfRing = groundsFeat?.geometry.coordinates[0] ?? [];
+    expect(turfRing.length).toBe(5);
+    expect(Math.min(...turfRing.map((p) => p[0]))).toBeGreaterThanOrEqual(79.5852);
+    expect(KMC_CAMPUS_TURF_GEOJSON.features.some((f) => f.properties.kind === 'cricket_oval')).toBe(true);
+    expect(KMC_CAMPUS_TURF_GEOJSON.features.some((f) => f.properties.kind === 'fountain')).toBe(true);
+
+    expect(KMC_CAMPUS_TREES_META.length).toBeGreaterThanOrEqual(8);
+    expect(KMC_CAMPUS_TREE_TRUNKS_GEOJSON.features.length).toBe(KMC_CAMPUS_TREES_META.length);
+    expect(KMC_CAMPUS_TREE_CANOPIES_LOWER_GEOJSON.features.length).toBe(KMC_CAMPUS_TREES_META.length);
+    expect(KMC_CAMPUS_TREE_CANOPIES_UPPER_GEOJSON.features.length).toBe(KMC_CAMPUS_TREES_META.length);
+    for (const feat of KMC_CAMPUS_TREE_CANOPIES_LOWER_GEOJSON.features) {
+      expect(feat.geometry.coordinates[0].length).toBeGreaterThanOrEqual(10);
+      expect(feat.properties.height).toBeGreaterThan(feat.properties.base);
+    }
+
+    expect(KMC_CAMPUS_SIGNAGE_GEOJSON.features.some((f) => f.properties.name.includes('Kala Thoranam'))).toBe(false);
+    for (const token of ['Signage Letter I', 'Heart', 'Letter K', 'Letter M', 'Letter C']) {
+      expect(KMC_CAMPUS_SIGNAGE_GEOJSON.features.some((f) => f.properties.name.includes(token))).toBe(true);
+    }
+
+    const removedWays = new Set([414408695, 414408696, 414408699, 418930836, 876535523, 880028317, 880028319, 880028321, 9900009, 1043364974]);
+    const presentWays = new Set(KMC_CAMPUS_ROADS_GEOJSON.features.map((f) => Number(f.properties.wayId)));
+    for (const wid of removedWays) expect(presentWays.has(wid)).toBe(false);
+    for (const parkingWid of [414324856, 9900010, 9900011, 9900012, 9900013, 9900014, 9900015, 9900020]) {
+      expect(presentWays.has(parkingWid)).toBe(true);
+    }
+
+    expect(
+      KMC_ROAD_EDGES.some(
+        ([a, b]) =>
+          (a === 'n2076427386' && b === 'n2840154520') ||
+          (a === 'n2840154520' && b === 'n2076427386')
+      )
+    ).toBe(false);
+    expect(KMC_ROAD_NODES.some((n) => n.id.includes('multi_hosp'))).toBe(false);
+  });
+
+  it('constructs authentic Three.js Kakatiya Kala Thoranam with outward winding & 2D overview bounds', () => {
+    const thoranamGroup = buildKakatiyaThoranamGroup();
+    expect(thoranamGroup.children.length).toBeGreaterThanOrEqual(90);
+
+    const bounds = new Box3();
+    for (const child of thoranamGroup.children) {
+      expect(child.scale.x).toBeGreaterThan(0);
+      if (child.name !== 'thoranam-contact-ao') {
+        bounds.expandByObject(child);
+      }
+    }
+    const dims = new Vector3();
+    bounds.getSize(dims);
+    expect(dims.x).toBeGreaterThan(9.2);
+    expect(dims.x).toBeLessThan(10.0);
+    expect(dims.y).toBeGreaterThan(8.2);
+    expect(dims.y).toBeLessThan(9.0);
+    expect(KALA_THORANAM_COORDS.targetSpanMeters).toBe(9.6);
+    expect(KALA_THORANAM_COORDS.lat).toBeCloseTo(17.997385, 5);
+    expect(KALA_THORANAM_COORDS.lng).toBeCloseTo(79.588655, 5);
+    expect(KMC_CAMPUS_OVERVIEW_BOUNDS[0][0]).toBeLessThan(79.5876);
+    expect(KMC_CAMPUS_OVERVIEW_BOUNDS[1][1]).toBeGreaterThan(18.004);
+  });
+});
+

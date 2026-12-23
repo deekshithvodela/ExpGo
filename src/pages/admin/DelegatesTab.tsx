@@ -99,6 +99,7 @@ export function DelegatesTab() {
       .update({
         public_bio: selected.public_bio,
         admin_notes: selected.admin_notes,
+        avatar_style: selected.avatar_style || 'classic',
         is_food_eligible: selected.is_food_eligible,
       })
       .eq('id', selected.id);
@@ -232,6 +233,18 @@ export function DelegatesTab() {
                 <span className="badge badge-crimson">XP: {historySummary.points}</span>
               </div>
             )}
+            <label style={{ fontSize: '0.8rem' }}>
+              Card Artwork Variant
+              <select
+                className="select"
+                value={selected.avatar_style || 'classic'}
+                onChange={(e) => setSelected({ ...selected, avatar_style: e.target.value })}
+              >
+                <option value="classic">Auto (Name / Gender Cues)</option>
+                <option value="female">Female Collector Card</option>
+                <option value="male">Male Collector Card</option>
+              </select>
+            </label>
             <label style={{ fontSize: '0.8rem' }}>
               Public Bio
               <input

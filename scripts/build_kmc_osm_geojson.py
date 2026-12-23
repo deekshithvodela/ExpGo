@@ -22,7 +22,7 @@ CONNECTED_CAMPUS_WAY_IDS = [
     418890544, 426753693, 426756836, 876535527, 876535528, 876535529, 876535530,
     876535531, 876535532, 876535533, 876535534, 876535535, 876535536, 876535537,
     880030360, 880030361, 880030362, 880030363, 880030364, 880030365, 880030366,
-    1043364974, 1043364975,
+    1043364975,
 ]
 
 KNOWN_NODE_LABELS = {
@@ -304,11 +304,10 @@ def main() -> None:
             edge = (u, v) if u < v else (v, u)
             edges_set.add(edge)
 
-    # Also include adjacent NH-563 trunk approach road & outer SE compound road purely as visual context geometry
-    # (demolished jail rings & overlapping draft parking traces 414408696, 414408699, 876535523 are excluded)
+    # Also include adjacent NH-563 trunk approach road purely as visual context geometry
+    # (demolished jail rings, messy draft traces, and crossed-out SE perimeter road 418930836 are excluded)
     visual_context_ways = (
         101825011, 835283078,
-        418930836,
     )
     for wid, w in ways.items():
         if wid in CONNECTED_CAMPUS_WAY_IDS:
@@ -610,16 +609,28 @@ def main() -> None:
         'geometry': {'type': 'Polygon', 'coordinates': [mgmss_tower_ring]},
     })
 
-    # Add Main Gate Kakatiya Kala Thoranam flanking stone arch piers (clear of Inward/Outward lanes)
-    for arch_lng, arch_lat, arch_nm in [
-        (79.58852, 17.99732, 'KMC Kala Thoranam Pier (West)'),
-        (79.58880, 17.99732, 'KMC Kala Thoranam Pier (East)'),
-    ]:
-        building_features.append({
-            'type': 'Feature',
-            'properties': {'name': arch_nm, 'height': 8.5, 'color': '#857d70'},
-            'geometry': {'type': 'Polygon', 'coordinates': [make_canopy_ring(arch_lat, arch_lng, 2.1, 4, 0.0, 45.0)]},
-        })
+    signage_features: list[dict] = []
+
+    # Low stone island plinth for KMC Kakatiya Kala Thoranam (superstructure rendered by Three.js custom 3D layer)
+    kt_lat0, kt_lng0, kt_th = 17.997385, 79.588655, 29.5
+    kt_cos = math.cos(math.radians(kt_lat0))
+    kt_th_r = math.radians(kt_th)
+    kt_ux, kt_uy = math.cos(kt_th_r), -math.sin(kt_th_r)
+    kt_dx, kt_dy = math.sin(kt_th_r), math.cos(kt_th_r)
+
+    def kt_box(s0: float, s1: float, d0: float, d1: float) -> list[list[float]]:
+        ring = []
+        for s, d in [(s0, d0), (s1, d0), (s1, d1), (s0, d1), (s0, d0)]:
+            mx = s * kt_ux + d * kt_dx
+            my = s * kt_uy + d * kt_dy
+            ring.append([round(kt_lng0 + mx / (111320.0 * kt_cos), 7), round(kt_lat0 + my / 110540.0, 7)])
+        return ring
+
+    building_features.append({
+        'type': 'Feature',
+        'properties': {'name': 'KMC Kakatiya Kala Thoranam', 'height': 0.25, 'color': '#2a2d33'},
+        'geometry': {'type': 'Polygon', 'coordinates': [kt_box(-5.2, 5.2, -1.25, 1.25)]},
+    })
 
     # Photo-matched "I ❤️ KMC" Monument Signage at Central Park south turf edge (photos #043 & #044)
     # Inset ~5.5m north of Central Park Loop curb so it clears the road and faces SSW down Main Campus Avenue
@@ -649,8 +660,7 @@ def main() -> None:
         'geometry': {'type': 'Polygon', 'coordinates': [sign_box(-2.85, 2.85, -0.45, 0.45)]},
     })
 
-    # Sculpted 3D Monument Elements in KMC_CAMPUS_SIGNAGE_GEOJSON (red sill + standing I ♥ K M C + right sponsor pedestal)
-    signage_features: list[dict] = []
+    # Appending sculpted I ♥ KMC glyph layers to signage_features (started above for Kala Thoranam)
 
     def add_sign_part(part_name: str, s0: float, s1: float, base_z: float, top_z: float, color: str, d0: float = -0.18, d1: float = 0.18):
         signage_features.append({

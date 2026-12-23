@@ -330,6 +330,73 @@ function GoogleVectorNavStage({
 // ---------------------------------------------------------------------------
 // 2. Hardware-Accelerated 3D WebGL MapLibre Stage (Zero-Key Sandbox Engine)
 // ---------------------------------------------------------------------------
+const OVERVIEW_2D_FIT_BOUNDS: [[number, number], [number, number]] = [
+  [79.5858, 17.9944],
+  [79.5952, 18.0050],
+];
+
+const CAMPUS_OVERVIEW_LABEL_META: Record<string, { compact: string; priority: number }> = {
+  'Main Building': { compact: 'Main Bldg', priority: 100 },
+  'KMC Cricket Ground': { compact: 'Cricket Ground', priority: 95 },
+  'Skill Center': { compact: 'Skill Center', priority: 90 },
+  'Sports Auditorium': { compact: 'Sports Aud.', priority: 85 },
+  'Mahatma Gandhi Memorial\nSuper Speciality Hospital (MGMSS • 24 Floors)': {
+    compact: 'MGMSS\n(24 Floors)',
+    priority: 82,
+  },
+  'KMC Super Speciality\nHospital (PMSSY)': { compact: 'PMSSY\nHospital', priority: 80 },
+  'Ladies Hostel': { compact: 'Ladies Hostel', priority: 75 },
+  'Boys & Rayudu Hostel': { compact: 'Boys Hostel', priority: 74 },
+  Library: { compact: 'Library', priority: 70 },
+  'NRI Alumni Auditorium': { compact: 'NRI Aud.', priority: 65 },
+  'Gymkhana (G)\nStudent Body Room (1F)': { compact: 'Gymkhana', priority: 60 },
+  'Government College\nof Nursing': { compact: 'Nursing\nCollege', priority: 58 },
+  'Union Bank': { compact: 'Union Bank', priority: 55 },
+  'I ♥ KMC': { compact: 'I ♥ KMC', priority: 50 },
+  'KMC Guest House': { compact: 'Guest House', priority: 45 },
+  'Main Gate Inward': { compact: 'Main Gate', priority: 42 },
+  'Post Office': { compact: 'Post Office', priority: 25 },
+  'Main Gate Outward': { compact: 'Gate Out', priority: 22 },
+  MRU: { compact: 'MRU', priority: 20 },
+  'District TB\nControl Office': { compact: 'TB Office', priority: 15 },
+};
+
+/** Fit the interactive WebGL top-down 2D campus view cleanly inside HUD margins. */
+function fitCampusOverview2d(map: MapLibreMap, containerWidth: number, duration: number): void {
+  const isNarrow = containerWidth < 520;
+  map.fitBounds(OVERVIEW_2D_FIT_BOUNDS, {
+    padding: {
+      top: isNarrow ? 128 : 142,
+      bottom: isNarrow ? 58 : 54,
+      left: isNarrow ? 26 : 24,
+      right: isNarrow ? 26 : 24,
+    },
+    pitch: 0,
+    bearing: 0,
+    duration,
+  });
+}
+
+/** Toggle flat 2D campus extrusions and multi-tier tree heights on the shared MapLibre style. */
+function applyCampusOverview2dStyle(map: MapLibreMap, is2d: boolean): void {
+  if (map.getLayer('buildings-3d')) {
+    map.setPaintProperty('buildings-3d', 'fill-extrusion-height', is2d ? 0 : ['get', 'height']);
+  }
+  if (map.getLayer('signage-3d')) {
+    map.setPaintProperty('signage-3d', 'fill-extrusion-height', is2d ? 0 : ['get', 'height']);
+    map.setPaintProperty('signage-3d', 'fill-extrusion-base', is2d ? 0 : ['get', 'base']);
+  }
+  if (map.getLayer('tree-canopies-lower-3d')) {
+    map.setPaintProperty('tree-canopies-lower-3d', 'fill-extrusion-height', is2d ? 0 : ['get', 'height']);
+    map.setPaintProperty('tree-canopies-lower-3d', 'fill-extrusion-base', is2d ? 0 : ['get', 'base']);
+  }
+  for (const treeLayerId of ['tree-trunks-3d', 'tree-canopies-upper-3d']) {
+    if (map.getLayer(treeLayerId)) {
+      map.setLayoutProperty(treeLayerId, 'visibility', is2d ? 'none' : 'visible');
+    }
+  }
+}
+
 function MapLibre3DStage({
   locations,
   categoryMap,
@@ -339,6 +406,7 @@ function MapLibre3DStage({
   activeTarget,
   inAppRoute,
   tilt67,
+  overview2dMode = false,
   headingDeg,
   headingCommandNonce = 0,
   orbitRotateMode = false,
@@ -371,6 +439,7 @@ function MapLibre3DStage({
   activeTarget: MapLocation | null;
   inAppRoute: InAppRouteResult | null;
   tilt67: boolean;
+  overview2dMode?: boolean;
   headingDeg: number;
   headingCommandNonce?: number;
   orbitRotateMode?: boolean;
@@ -416,6 +485,18 @@ function MapLibre3DStage({
       isHighlighted: boolean;
     }>
   >([]);
+  const campusLabelMarkersRef = useRef<
+    Array<{
+      marker: MapLibreMarker;
+      el: HTMLDivElement;
+      fullLabel: string;
+      compactLabel: string;
+      kind: string;
+      lng: number;
+      lat: number;
+      priority: number;
+    }>
+  >([]);
   const avatarMarkerRef = useRef<MapLibreMarker | null>(null);
   const headingMarkerRef = useRef<MapLibreMarker | null>(null);
   const pickHandlerRef = useRef(onPickCoords);
@@ -440,6 +521,9 @@ function MapLibre3DStage({
   const lastTargetIdRef = useRef(activeTarget?.id ?? null);
   const lastZoomNonceRef = useRef(zoomCommandNonce);
   const lastTiltRef = useRef(tilt67);
+  const lastOverview2dRef = useRef<boolean | null>(null);
+  const overview2dRef = useRef(overview2dMode);
+  overview2dRef.current = overview2dMode;
   const lastHeadingRef = useRef(headingDeg);
   const lastHeadingNonceRef = useRef(headingCommandNonce);
   const lastFocusSkillCenterNonceRef = useRef(focusSkillCenterNonce);
@@ -448,20 +532,21 @@ function MapLibre3DStage({
     const el = containerRef.current;
     if (!el) return;
 
+    let unmounted = false;
     let map: MapLibreMap;
     try {
       map = new MapLibreMap({
         container: el,
         center: [delegatePos.lng, delegatePos.lat],
         zoom: zoomLevel,
-        minZoom: 15.8,
+        minZoom: 13.8,
         maxZoom: 20.5,
         maxBounds: [
           [79.5848, 17.9936],
           [79.5980, 18.0062],
         ],
-        pitch: tilt67 ? 65 : 0,
-        bearing: headingDeg,
+        pitch: overview2dMode ? 0 : tilt67 ? 65 : 0,
+        bearing: overview2dMode ? 0 : headingDeg,
         dragRotate: true,
         touchZoomRotate: true,
         pitchWithRotate: true,
@@ -774,6 +859,18 @@ function MapLibre3DStage({
       mapStyleReadyRef.current = true;
       latestSyncRouteRef.current();
       latestSyncIndoorRef.current();
+      applyCampusOverview2dStyle(map, overview2dRef.current);
+      if (overview2dRef.current) {
+        fitCampusOverview2d(map, el.clientWidth, 0);
+      }
+      void import('../utils/thoranam3dLayer')
+        .then(({ createKalaThoranamCustomLayer }) => {
+          if (unmounted || !map.getStyle() || map.getLayer('kakatiya-thoranam-3d')) return;
+          map.addLayer(createKalaThoranamCustomLayer(import.meta.env.BASE_URL ?? '/'));
+        })
+        .catch(() => {
+          // Graceful fallback if optional Three.js WebGL custom layer fails to initialize
+        });
     });
 
     map.on('click', (ev) => {
@@ -868,6 +965,64 @@ function MapLibre3DStage({
           placedBoxes.push({ l: cx - estW / 2 - 2, r: cx + estW / 2 + 2, t: cy - estH / 2 - 2, b: cy + estH / 2 + 2 });
         }
       }
+
+      const canvasW = map.getContainer().clientWidth || 1024;
+      const compactMode = overview2dRef.current || zoom < 15.6;
+      const rightLimit = compactMode ? canvasW - 58 : canvasW - 10;
+      const campusPlacedBoxes: Array<{ l: number; r: number; t: number; b: number }> = [];
+      const sortedCampus = [...campusLabelMarkersRef.current].sort((a, b) => b.priority - a.priority);
+
+      for (const entry of sortedCampus) {
+        const displayText = compactMode ? entry.compactLabel : entry.fullLabel;
+        if (entry.el.textContent !== displayText) {
+          entry.el.textContent = displayText;
+        }
+        entry.el.style.fontSize = compactMode
+          ? entry.kind === 'major' || entry.kind === 'hospital'
+            ? '9px'
+            : '8px'
+          : entry.kind === 'major' || entry.kind === 'hospital'
+          ? '10px'
+          : '9px';
+
+        const lines = displayText.split('\n');
+        const maxChars = Math.max(...lines.map((line) => line.length));
+        const estW = maxChars * (compactMode ? 5.1 : 5.7) + 12;
+        const estH = lines.length * (compactMode ? 10.5 : 12) + 6;
+        const proj = map.project([entry.lng, entry.lat]);
+
+        let xShift = 0;
+        if (proj.x - estW / 2 < 8) {
+          xShift = Math.min(58, 8 - (proj.x - estW / 2));
+        } else if (proj.x + estW / 2 > rightLimit) {
+          xShift = Math.max(-58, rightLimit - (proj.x + estW / 2));
+        }
+        entry.marker.setOffset([Math.round(xShift), 0]);
+
+        const cx = proj.x + xShift;
+        const cy = proj.y;
+        const margin = compactMode ? 3 : 2;
+        const overlaps = campusPlacedBoxes.some(
+          (b) =>
+            !(
+              cx + estW / 2 + margin < b.l ||
+              cx - estW / 2 - margin > b.r ||
+              cy + estH / 2 + margin < b.t ||
+              cy - estH / 2 - margin > b.b
+            )
+        );
+        if (overlaps) {
+          entry.el.style.visibility = 'hidden';
+        } else {
+          entry.el.style.visibility = 'visible';
+          campusPlacedBoxes.push({
+            l: cx - estW / 2 - margin,
+            r: cx + estW / 2 + margin,
+            t: cy - estH / 2 - margin,
+            b: cy + estH / 2 + margin,
+          });
+        }
+      }
     };
     syncMarkerAltitudesRef.current = syncMarkerAltitudes;
     map.on('move', syncMarkerAltitudes);
@@ -927,6 +1082,7 @@ function MapLibre3DStage({
     mapRef.current = map;
 
     return () => {
+      unmounted = true;
       mapStyleReadyRef.current = false;
       el.removeEventListener('contextmenu', preventContextMenu);
       el.removeEventListener('pointerdown', onPointerDown);
@@ -940,6 +1096,7 @@ function MapLibre3DStage({
       markersRef.current.forEach((m) => m.remove());
       markersRef.current = [];
       indoorMarkersRef.current = [];
+      campusLabelMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
     };
@@ -958,6 +1115,35 @@ function MapLibre3DStage({
     }
   }, [orbitRotateMode]);
 
+  // Switch cleanly between Interactive 2D Full-Campus Overview and 3D Street Navigation
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    if (lastOverview2dRef.current === overview2dMode) return;
+    const isInitialSync = lastOverview2dRef.current === null;
+    lastOverview2dRef.current = overview2dMode;
+
+    const applyMode = () => {
+      applyCampusOverview2dStyle(map, overview2dMode);
+      if (overview2dMode) {
+        fitCampusOverview2d(map, containerRef.current?.clientWidth ?? 1024, 0);
+      } else if (!isInitialSync) {
+        map.easeTo({
+          center: [delegatePos.lng, delegatePos.lat],
+          zoom: zoomLevel,
+          pitch: tilt67 ? 65 : 0,
+          bearing: headingDeg,
+          duration: 360,
+        });
+      }
+      syncMarkerAltitudesRef.current();
+    };
+
+    if (mapStyleReadyRef.current || map.isStyleLoaded()) {
+      applyMode();
+    }
+  }, [overview2dMode]);
+
   // Sync camera tilt, bearing & explicit zoom buttons ONLY when explicitly changed (never reset manual PC drag bearing!)
   useEffect(() => {
     const map = mapRef.current;
@@ -972,12 +1158,12 @@ function MapLibre3DStage({
     lastHeadingNonceRef.current = headingCommandNonce;
     if (!zoomChanged && !tiltChanged && !headingChanged) return;
     map.easeTo({
-      ...(tiltChanged ? { pitch: tilt67 ? 65 : 0 } : {}),
-      ...(headingChanged ? { bearing: headingDeg } : {}),
+      ...(!overview2dMode && tiltChanged ? { pitch: tilt67 ? 65 : 0 } : {}),
+      ...(headingChanged ? { bearing: overview2dMode && headingDeg !== 0 ? 0 : headingDeg } : {}),
       ...(zoomChanged ? { zoom: zoomLevel } : {}),
       duration: 320,
     });
-  }, [tilt67, headingDeg, headingCommandNonce, zoomLevel, zoomCommandNonce]);
+  }, [tilt67, headingDeg, headingCommandNonce, zoomLevel, zoomCommandNonce, overview2dMode]);
 
   // Recenter when Recenter is tapped, target changes, first live lock arrives, or Follow-Me moves with live GPS
   useEffect(() => {
@@ -989,11 +1175,17 @@ function MapLibre3DStage({
     if (!targetChanged && !recenterTriggered && !movedWhileFollowing) return;
     lastTargetIdRef.current = activeTarget?.id ?? null;
     lastRecenterNonceRef.current = recenterNonce;
+    if (overview2dMode) {
+      if (recenterTriggered) {
+        fitCampusOverview2d(map, containerRef.current?.clientWidth ?? 1024, 360);
+      }
+      return;
+    }
     map.easeTo({
       center: [delegatePos.lng, delegatePos.lat],
       duration: targetChanged || recenterTriggered ? 420 : 280,
     });
-  }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, followUser]);
+  }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, followUser, overview2dMode]);
 
   // Sync In-App Walking Route & Survey Walk Polyline
   useEffect(() => {
@@ -1282,9 +1474,10 @@ function MapLibre3DStage({
 
     if (typeof userHeadingDeg === 'number' && Number.isFinite(userHeadingDeg)) {
       const roundedHeading = Math.round(userHeadingDeg);
+      const coneTestId = overview2dMode ? 'overview-heading-cone' : 'avatar-heading-cone';
       if (!headingMarkerRef.current) {
         const coneEl = document.createElement('div');
-        coneEl.setAttribute('data-testid', 'avatar-heading-cone');
+        coneEl.setAttribute('data-testid', coneTestId);
         coneEl.setAttribute('data-heading', String(roundedHeading));
         coneEl.style.width = '92px';
         coneEl.style.height = '92px';
@@ -1301,6 +1494,7 @@ function MapLibre3DStage({
           .addTo(map);
       } else {
         const coneEl = headingMarkerRef.current.getElement();
+        coneEl.setAttribute('data-testid', coneTestId);
         coneEl.setAttribute('data-heading', String(roundedHeading));
         if (coneEl.dataset.color !== dotColor) {
           coneEl.dataset.color = dotColor;
@@ -1315,8 +1509,12 @@ function MapLibre3DStage({
       headingMarkerRef.current = null;
     }
 
+    const avatarTestId = overview2dMode ? 'overview-delegate-dot' : 'pogo-delegate-dot';
     if (!avatarMarkerRef.current) {
       const avatarEl = document.createElement('div');
+      avatarEl.setAttribute('data-testid', avatarTestId);
+      avatarEl.setAttribute('data-lat', delegatePos.lat.toFixed(6));
+      avatarEl.setAttribute('data-lng', delegatePos.lng.toFixed(6));
       avatarEl.style.width = '46px';
       avatarEl.style.height = '46px';
       avatarEl.style.pointerEvents = 'none';
@@ -1330,12 +1528,15 @@ function MapLibre3DStage({
     } else {
       avatarMarkerRef.current.setLngLat([delegatePos.lng, delegatePos.lat]);
       const el = avatarMarkerRef.current.getElement();
+      el.setAttribute('data-testid', avatarTestId);
+      el.setAttribute('data-lat', delegatePos.lat.toFixed(6));
+      el.setAttribute('data-lng', delegatePos.lng.toFixed(6));
       const pulse = el.querySelector('.delegate-gps-pulse') as HTMLElement | null;
       const core = el.querySelector('[data-testid="delegate-avatar-core"]') as HTMLElement | null;
       if (pulse) pulse.style.borderColor = dotColor;
       if (core) core.style.background = dotColor;
     }
-  }, [delegatePos.lat, delegatePos.lng, delegateSource, userHeadingDeg]);
+  }, [delegatePos.lat, delegatePos.lng, delegateSource, userHeadingDeg, overview2dMode]);
 
   // Sync Campus Beacons, Block IDs & Survey Overlays
   useEffect(() => {
@@ -1345,9 +1546,11 @@ function MapLibre3DStage({
     markersRef.current.forEach((m) => m.remove());
     markersRef.current = [];
     indoorMarkersRef.current = [];
+    campusLabelMarkersRef.current = [];
 
     if (pickerMode && pickedCoords) {
       const pickEl = document.createElement('div');
+      pickEl.setAttribute('data-testid', 'picked-coord-marker');
       pickEl.style.position = 'relative';
       pickEl.style.width = '12px';
       pickEl.style.height = '12px';
@@ -1541,12 +1744,23 @@ function MapLibre3DStage({
         tagEl.style.background = 'rgba(19, 19, 18, 0.84)';
         tagEl.style.color = kind === 'hospital' ? '#f3b7b2' : '#ded8c8';
         tagEl.textContent = label;
-        markersRef.current.push(
-          new MapLibreMarker({ element: tagEl, anchor: 'center' })
-            .setLngLat([lng, lat])
-            .addTo(map)
-        );
+        const meta = CAMPUS_OVERVIEW_LABEL_META[label] ?? { compact: label, priority: 35 };
+        const labelMarker = new MapLibreMarker({ element: tagEl, anchor: 'center' })
+          .setLngLat([lng, lat])
+          .addTo(map);
+        markersRef.current.push(labelMarker);
+        campusLabelMarkersRef.current.push({
+          marker: labelMarker,
+          el: tagEl,
+          fullLabel: label,
+          compactLabel: meta.compact,
+          kind,
+          lng,
+          lat,
+          priority: meta.priority,
+        });
       }
+      syncMarkerAltitudesRef.current();
     }
 
     // Campus PokéStop / Gym Beacons (centered dot at ground coordinate + tower rising up)
@@ -1621,8 +1835,9 @@ function MapLibre3DStage({
   return (
     <div
       ref={containerRef}
+      className={overview2dMode ? 'overview-map-stage' : undefined}
       style={{ width: '100%', height: '100%' }}
-      data-testid="pogo-webgl-stage"
+      data-testid={overview2dMode ? 'zoomed-out-overview-map' : 'pogo-webgl-stage'}
     />
   );
 }
@@ -3234,21 +3449,21 @@ export function KmcCampusMap({
             >
               <RotateCw size={15} />
             </button>
-            <button
-              type="button"
-              className={`pogo-rail-btn ${manualHeading === 0 ? 'active' : ''}`}
-              title="Point Map North (0°)"
-              aria-label="Point map north"
-              onClick={() => {
-                setManualHeading(0);
-                setHeadingCommandNonce((n) => n + 1);
-              }}
-              data-testid="map-rotate-btn"
-            >
-              <Compass size={16} />
-            </button>
           </>
         )}
+        <button
+          type="button"
+          className={`pogo-rail-btn ${manualHeading === 0 ? 'active' : ''}`}
+          title="Point Map North (0°)"
+          aria-label="Point map north"
+          onClick={() => {
+            setManualHeading(0);
+            setHeadingCommandNonce((n) => n + 1);
+          }}
+          data-testid="map-rotate-btn"
+        >
+          <Compass size={16} />
+        </button>
         <button
           type="button"
           className="pogo-rail-btn"
@@ -3383,52 +3598,47 @@ export function KmcCampusMap({
           />
         );
 
-        if (viewMode === 'pokemon_nav' && (!pickerMode || allow3DPicker)) {
-          if (googleMapsConfigured && !activeIndoorRoom && activeIndoorFloor === null) {
-            return renderGoogleStage(false);
-          }
-          if (!webglFailed) {
-            return (
-              <MapLibre3DStage
-                locations={filteredLocations}
-                categoryMap={categoryMap}
-                delegatePos={delegatePosition}
-                delegateSource={delegatePosition.source}
-                userHeadingDeg={userHeadingDeg}
-                activeTarget={activeTarget}
-                inAppRoute={inAppRoute}
-                tilt67={tilt67}
-                headingDeg={effectiveHeading}
-                headingCommandNonce={headingCommandNonce}
-                orbitRotateMode={orbitRotateMode}
-                zoomLevel={zoomLevel}
-                zoomCommandNonce={zoomCommandNonce}
-                recenterNonce={recenterNonce}
-                followUser={followUser}
-                onUserPanMap={() => setFollowUser(false)}
-                pickerMode={pickerMode}
-                pickedCoords={pickedCoords}
-                onPickCoords={onPickCoords}
-                showBlockIds={showBlockIds}
-                surveyWaypoints={surveyWaypoints}
-                surveyPins={surveyPins}
-                activeIndoorBuildingId={activeIndoorBuildingId}
-                activeIndoorFloor={activeIndoorFloor}
-                hybridIndoorRoute={hybridIndoorRoute}
-                focusSkillCenterNonce={focusSkillCenterNonce}
-                inspectedIndoorRoomId={inspectedIndoorPoi?.id ?? null}
-                onSelectIndoorRoom={handleInspectIndoorPoi}
-                onInspectSkillCenter={handleInspectSkillCenter}
-                onSelectLocation={handleSelectLocation}
-                onWebGlError={handleWebGlError}
-              />
-            );
-          }
-          return renderOverviewStage();
+        const is2DOverview = viewMode === 'zoomed_overview' || (pickerMode && !allow3DPicker);
+        if (googleMapsConfigured && !activeIndoorRoom && activeIndoorFloor === null) {
+          return renderGoogleStage(is2DOverview);
         }
-
-        if (googleMapsConfigured && pickerMode) {
-          return renderGoogleStage(true);
+        if (!webglFailed) {
+          return (
+            <MapLibre3DStage
+              locations={filteredLocations}
+              categoryMap={categoryMap}
+              delegatePos={delegatePosition}
+              delegateSource={delegatePosition.source}
+              userHeadingDeg={userHeadingDeg}
+              activeTarget={activeTarget}
+              inAppRoute={inAppRoute}
+              tilt67={is2DOverview ? false : tilt67}
+              overview2dMode={is2DOverview}
+              headingDeg={is2DOverview ? 0 : effectiveHeading}
+              headingCommandNonce={headingCommandNonce}
+              orbitRotateMode={is2DOverview ? false : orbitRotateMode}
+              zoomLevel={zoomLevel}
+              zoomCommandNonce={zoomCommandNonce}
+              recenterNonce={recenterNonce}
+              followUser={followUser}
+              onUserPanMap={() => setFollowUser(false)}
+              pickerMode={pickerMode}
+              pickedCoords={pickedCoords}
+              onPickCoords={onPickCoords}
+              showBlockIds={showBlockIds}
+              surveyWaypoints={surveyWaypoints}
+              surveyPins={surveyPins}
+              activeIndoorBuildingId={activeIndoorBuildingId}
+              activeIndoorFloor={activeIndoorFloor}
+              hybridIndoorRoute={hybridIndoorRoute}
+              focusSkillCenterNonce={focusSkillCenterNonce}
+              inspectedIndoorRoomId={inspectedIndoorPoi?.id ?? null}
+              onSelectIndoorRoom={handleInspectIndoorPoi}
+              onInspectSkillCenter={handleInspectSkillCenter}
+              onSelectLocation={handleSelectLocation}
+              onWebGlError={handleWebGlError}
+            />
+          );
         }
 
         return renderOverviewStage();
