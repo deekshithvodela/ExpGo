@@ -10,6 +10,8 @@ import {
   KMC_CAMPUS_TREE_CANOPIES_UPPER_GEOJSON,
   KMC_CAMPUS_TREE_TRUNKS_GEOJSON,
   KMC_CAMPUS_TURF_GEOJSON,
+  KMC_CLICKABLE_BUILDING_TAGS,
+  KMC_DROPDOWN_BUILDINGS,
   KMC_NAVIGABLE_CAMPUS_POLYGON,
   KMC_ROAD_EDGES,
   KMC_ROAD_NODES,
@@ -20,6 +22,7 @@ import {
   KALA_THORANAM_COORDS,
   KMC_CAMPUS_OVERVIEW_BOUNDS,
   buildKakatiyaThoranamGroup,
+  buildThoranamVeinAuraGroup,
 } from '../../src/utils/thoranam3dLayer';
 
 describe('KMC Campus GeoJSON & Landmark Integrity', () => {
@@ -161,6 +164,43 @@ describe('KMC Campus GeoJSON & Landmark Integrity', () => {
     expect(KALA_THORANAM_COORDS.lng).toBeCloseTo(79.588655, 5);
     expect(KMC_CAMPUS_OVERVIEW_BOUNDS[0][0]).toBeLessThan(79.5876);
     expect(KMC_CAMPUS_OVERVIEW_BOUNDS[1][1]).toBeGreaterThan(18.004);
+
+    const aura = buildThoranamVeinAuraGroup(thoranamGroup);
+    expect(aura.group.name).toBe('thoranam-aura-fx');
+    const wireframe = aura.group.getObjectByName('thoranam-contour-wireframe');
+    const veins = aura.group.getObjectByName('thoranam-crimson-veins');
+    expect(wireframe).toBeDefined();
+    expect(veins).toBeDefined();
+    const veinBounds = new Box3().setFromObject(veins!);
+    const veinDims = new Vector3();
+    veinBounds.getSize(veinDims);
+    expect(veinDims.x).toBeGreaterThan(7.5);
+    expect(veinDims.x).toBeLessThan(9.8);
+    expect(veinDims.y).toBeGreaterThan(7.2);
+    expect(veinDims.y).toBeLessThan(8.8);
+    expect(() => aura.update(1.5)).not.toThrow();
+  });
+
+  it('exposes strictly the 8 curated campus buildings in dropdown and keeps all building tags clickable', () => {
+    const names = KMC_DROPDOWN_BUILDINGS.map((b) => b.name);
+    expect(names).toEqual([
+      'Main Building',
+      'Skill Center',
+      'Sports Auditorium',
+      'Library',
+      'MRU',
+      'Post Office',
+      'NRI Alumni Auditorium',
+      'Union Bank',
+    ]);
+    const forbidden = /gymkhana|mgmss|super\s*speciality|pmssy|nursing|\btb\b|guest\s*house|hostel|cricket|dissection|anatomy|poi-/i;
+    for (const b of KMC_DROPDOWN_BUILDINGS) {
+      expect(b.name).not.toMatch(forbidden);
+      expect(b.id).not.toMatch(/^poi-/);
+    }
+    expect(KMC_CLICKABLE_BUILDING_TAGS.length).toBe(
+      KMC_BUILDING_LABELS_GEOJSON.features.length - 3
+    );
   });
 });
 

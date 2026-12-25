@@ -21,15 +21,11 @@ import {
   type RawGpsSample,
 } from '../hooks/useCampusNavigation';
 import type { InAppRouteResult } from '../utils/campusRouter';
-import { type HybridIndoorRouteResult, computeHybridIndoorRouteOptions } from '../utils/indoorRouter';
+import { type HybridIndoorRouteResult } from '../utils/indoorRouter';
 import {
-  ALL_INDOOR_DESTINATIONS,
   ALL_INDOOR_ROOM_POIS,
   FLOOR_ELEVATION_CONFIG,
   INDOOR_BUILDINGS,
-  MAIN_BLDG_DESTINATIONS,
-  SKILL_CENTER_DESTINATIONS,
-  SPORTS_AUDITORIUM_DESTINATIONS,
   buildFloorStairStepsPolygons,
   buildVerticalRouteExtrusions,
   extrudeLngLatPathToPolygons,
@@ -47,6 +43,9 @@ import {
   KMC_CAMPUS_TREE_CANOPIES_UPPER_GEOJSON,
   KMC_CAMPUS_TREE_TRUNKS_GEOJSON,
   KMC_CAMPUS_TURF_GEOJSON,
+  KMC_DROPDOWN_BUILDINGS,
+  findClickableBuildingByLabel,
+  type CampusBuildingNavTarget,
 } from '../data/kmcCampusGeoJson';
 
 export interface SurveyOverlayPin {
@@ -395,6 +394,13 @@ function applyCampusOverview2dStyle(map: MapLibreMap, is2d: boolean): void {
       map.setLayoutProperty(treeLayerId, 'visibility', is2d ? 'none' : 'visible');
     }
   }
+  if (map.getLayer('kakatiya-thoranam-3d')) {
+    void import('../utils/thoranam3dLayer')
+      .then(({ setThoranamAuraEnabled }) => {
+        if (map.getStyle()) setThoranamAuraEnabled(map, !is2d);
+      })
+      .catch(() => {});
+  }
 }
 
 function MapLibre3DStage({
@@ -428,6 +434,7 @@ function MapLibre3DStage({
   inspectedIndoorRoomId = null,
   onSelectIndoorRoom,
   onInspectSkillCenter,
+  onSelectBuildingTag,
   onSelectLocation,
   onWebGlError,
 }: {
@@ -461,6 +468,7 @@ function MapLibre3DStage({
   inspectedIndoorRoomId?: string | null;
   onSelectIndoorRoom?: (room: IndoorRoomPoi) => void;
   onInspectSkillCenter?: (buildingId: IndoorBuildingId) => void;
+  onSelectBuildingTag?: (tag: CampusBuildingNavTarget) => void;
   onSelectLocation: (loc: MapLocation) => void;
   onWebGlError: () => void;
 }) {
@@ -488,7 +496,7 @@ function MapLibre3DStage({
   const campusLabelMarkersRef = useRef<
     Array<{
       marker: MapLibreMarker;
-      el: HTMLDivElement;
+      el: HTMLElement;
       fullLabel: string;
       compactLabel: string;
       kind: string;
@@ -509,6 +517,8 @@ function MapLibre3DStage({
   onSelectIndoorRoomRef.current = onSelectIndoorRoom;
   const onInspectSkillCenterRef = useRef(onInspectSkillCenter);
   onInspectSkillCenterRef.current = onInspectSkillCenter;
+  const onSelectBuildingTagRef = useRef(onSelectBuildingTag);
+  onSelectBuildingTagRef.current = onSelectBuildingTag;
   const activeIndoorBuildingIdRef = useRef(activeIndoorBuildingId);
   activeIndoorBuildingIdRef.current = activeIndoorBuildingId;
   const onUserPanMapRef = useRef(onUserPanMap);
@@ -864,9 +874,12 @@ function MapLibre3DStage({
         fitCampusOverview2d(map, el.clientWidth, 0);
       }
       void import('../utils/thoranam3dLayer')
-        .then(({ createKalaThoranamCustomLayer }) => {
+        .then(({ createKalaThoranamCustomLayer, setThoranamAuraEnabled }) => {
           if (unmounted || !map.getStyle() || map.getLayer('kakatiya-thoranam-3d')) return;
-          map.addLayer(createKalaThoranamCustomLayer(import.meta.env.BASE_URL ?? '/'));
+          map.addLayer(
+            createKalaThoranamCustomLayer(import.meta.env.BASE_URL ?? '/', !overview2dRef.current)
+          );
+          setThoranamAuraEnabled(map, !overview2dRef.current);
         })
         .catch(() => {
           // Graceful fallback if optional Three.js WebGL custom layer fails to initialize
@@ -1728,21 +1741,42 @@ function MapLibre3DStage({
         if (activeTitle && label.toLowerCase().includes(activeTitle.toLowerCase().replace(' building', ''))) {
           continue;
         }
-        const tagEl = document.createElement('div');
-        tagEl.style.pointerEvents = 'none';
+        const tagTarget = findClickableBuildingByLabel(label);
+        const isBuildingSelected = Boolean(tagTarget && activeTarget?.id === tagTarget.id);
+        const tagEl = document.createElement(tagTarget && !pickerMode ? 'button' : 'div');
+        if (tagEl instanceof HTMLButtonElement) {
+          tagEl.type = 'button';
+          tagEl.setAttribute('data-testid', `building-tag-${tagTarget!.slug}`);
+          tagEl.title = `${tagTarget!.name} — Tap for Directions`;
+          tagEl.style.pointerEvents = 'auto';
+          tagEl.style.cursor = 'pointer';
+          tagEl.addEventListener('click', (ev) => {
+            ev.stopPropagation();
+            onSelectBuildingTagRef.current?.(tagTarget!);
+          });
+        } else {
+          tagEl.style.pointerEvents = 'none';
+        }
         tagEl.style.whiteSpace = 'pre-line';
         tagEl.style.textAlign = 'center';
         tagEl.style.lineHeight = '1.15';
         tagEl.style.fontSize = kind === 'major' || kind === 'hospital' ? '10px' : '9px';
         tagEl.style.fontWeight = kind === 'major' || kind === 'hospital' ? '700' : '600';
-        tagEl.style.padding = '1px 5px';
+        tagEl.style.padding = tagTarget && !pickerMode ? '2px 6px' : '1px 5px';
         tagEl.style.borderRadius = '4px';
-        tagEl.style.border =
-          kind === 'hospital'
-            ? '1px solid rgba(216, 58, 47, 0.45)'
-            : '1px solid rgba(116, 113, 104, 0.4)';
-        tagEl.style.background = 'rgba(19, 19, 18, 0.84)';
-        tagEl.style.color = kind === 'hospital' ? '#f3b7b2' : '#ded8c8';
+        tagEl.style.border = isBuildingSelected
+          ? '1px solid #d83a2f'
+          : kind === 'hospital'
+          ? '1px solid rgba(216, 58, 47, 0.45)'
+          : '1px solid rgba(116, 113, 104, 0.55)';
+        tagEl.style.background = isBuildingSelected
+          ? 'rgba(216, 58, 47, 0.92)'
+          : 'rgba(19, 19, 18, 0.88)';
+        tagEl.style.color = isBuildingSelected
+          ? '#f8f3e9'
+          : kind === 'hospital'
+          ? '#f3b7b2'
+          : '#ded8c8';
         tagEl.textContent = label;
         const meta = CAMPUS_OVERVIEW_LABEL_META[label] ?? { compact: label, priority: 35 };
         const labelMarker = new MapLibreMarker({ element: tagEl, anchor: 'center' })
@@ -1866,6 +1900,7 @@ function ZoomedOutCampusOverview({
   activeIndoorFloor = null,
   hybridIndoorRoute = null,
   onSelectIndoorRoom,
+  onSelectBuildingTag,
   boundsRef,
   zoomLevel,
   recenterNonce,
@@ -1890,6 +1925,7 @@ function ZoomedOutCampusOverview({
   activeIndoorFloor?: IndoorFloorId | null;
   hybridIndoorRoute?: HybridIndoorRouteResult | null;
   onSelectIndoorRoom?: (room: IndoorRoomPoi) => void;
+  onSelectBuildingTag?: (tag: CampusBuildingNavTarget) => void;
   boundsRef: { minLat: number; maxLat: number; minLng: number; maxLng: number; latSpan: number; lngSpan: number };
   zoomLevel: number;
   recenterNonce: number;
@@ -2155,16 +2191,34 @@ function ZoomedOutCampusOverview({
           const center = projectToOverview(lat, lng);
           const { label, kind } = feat.properties;
           const singleLine = label.replace(/\n/g, ' ');
+          const tagTarget = findClickableBuildingByLabel(label);
+          const clickable = Boolean(tagTarget && !pickerMode);
           return (
             <text
               key={`lbl-${idx}`}
               x={center.xPct}
               y={center.yPct}
               textAnchor="middle"
-              fill={kind === 'hospital' ? '#f3b7b2' : '#d3ccbb'}
+              fill={
+                tagTarget && activeTarget?.id === tagTarget.id
+                  ? '#ff6b5f'
+                  : kind === 'hospital'
+                  ? '#f3b7b2'
+                  : '#d3ccbb'
+              }
               fontSize={kind === 'major' ? '2.0' : '1.45'}
               fontWeight="bold"
               opacity={0.95}
+              style={{ cursor: clickable ? 'pointer' : undefined }}
+              data-testid={clickable ? `building-tag-${tagTarget!.slug}` : undefined}
+              onClick={
+                clickable
+                  ? (ev) => {
+                      ev.stopPropagation();
+                      onSelectBuildingTag?.(tagTarget!);
+                    }
+                  : undefined
+              }
             >
               {singleLine}
             </text>
@@ -2570,6 +2624,8 @@ export function KmcCampusMap({
   const [manualAnchorOpen, setManualAnchorOpen] = useState<boolean>(false);
   const [focusSkillCenterNonce, setFocusSkillCenterNonce] = useState<number>(0);
   const [inspectedIndoorPoi, setInspectedIndoorPoi] = useState<IndoorRoomPoi | null>(null);
+  const [selectedBuildingTag, setSelectedBuildingTag] = useState<CampusBuildingNavTarget | null>(null);
+  const [showDirectionsList, setShowDirectionsList] = useState<boolean>(false);
   const [manualHeading, setManualHeading] = useState<number | null>(null);
   const [headingCommandNonce, setHeadingCommandNonce] = useState<number>(0);
   const [orbitRotateMode, setOrbitRotateMode] = useState<boolean>(false);
@@ -2590,14 +2646,11 @@ export function KmcCampusMap({
     viewMode,
     setViewMode,
     activeTarget,
-    activeIndoorRoom,
     activeIndoorBuildingId,
     setActiveIndoorBuildingId,
     activeIndoorFloor,
     setActiveIndoorFloor,
-    hybridIndoorRouteOptions,
     hybridIndoorRoute,
-    setSelectedIndoorRouteId,
     setTargetId,
     rawGps,
     delegatePosition,
@@ -2687,35 +2740,34 @@ export function KmcCampusMap({
   const handleSelectLocation = useCallback(
     (loc: MapLocation) => {
       setTargetId(loc.id);
+      setShowDirectionsList(true);
+      setSelectedBuildingTag(null);
       setRadarOpen(false);
       setManualHeading(null);
     },
     [setTargetId]
   );
 
-  const inspectedRouteOptions: HybridIndoorRouteResult[] = useMemo(() => {
-    if (!inspectedIndoorPoi || !inspectedIndoorPoi.isDestination) return [];
-    if (activeTarget?.id === inspectedIndoorPoi.id && hybridIndoorRouteOptions.length > 0) {
-      return hybridIndoorRouteOptions;
-    }
-    return computeHybridIndoorRouteOptions(delegatePosition, inspectedIndoorPoi, 0);
-  }, [inspectedIndoorPoi, activeTarget?.id, hybridIndoorRouteOptions, delegatePosition]);
+  const handleInspectBuildingTag = useCallback((tag: CampusBuildingNavTarget) => {
+    setSelectedBuildingTag(tag);
+    setInspectedIndoorPoi(null);
+    setRadarOpen(false);
+  }, []);
 
-  const handleSelectIndoorRoom = useCallback(
-    (room: IndoorRoomPoi, preferredRouteOptionId: string | null = null) => {
-      setTargetId(room.id, preferredRouteOptionId);
-      setInspectedIndoorPoi(room);
-      setActiveIndoorBuildingId(room.buildingId);
-      setActiveIndoorFloor(room.floor);
-      setFocusSkillCenterNonce((n) => n + 1);
+  const handleNavigateToBuilding = useCallback(
+    (tag: CampusBuildingNavTarget) => {
+      setTargetId(tag.id);
+      setShowDirectionsList(true);
+      setSelectedBuildingTag(null);
       setRadarOpen(false);
       setManualHeading(null);
     },
-    [setTargetId, setActiveIndoorBuildingId, setActiveIndoorFloor]
+    [setTargetId]
   );
 
   const handleInspectIndoorPoi = useCallback(
     (room: IndoorRoomPoi) => {
+      setSelectedBuildingTag(null);
       setInspectedIndoorPoi(room);
       setActiveIndoorBuildingId(room.buildingId);
       setActiveIndoorFloor(room.floor);
@@ -2856,44 +2908,17 @@ export function KmcCampusMap({
                   const nextId = e.target.value || null;
                   setTargetId(nextId);
                   setManualHeading(null);
-                  const indoorMatch = ALL_INDOOR_DESTINATIONS.find((r) => r.id === nextId);
-                  if (indoorMatch) {
-                    setInspectedIndoorPoi(indoorMatch);
-                    setActiveIndoorBuildingId(indoorMatch.buildingId);
-                    setActiveIndoorFloor(indoorMatch.floor);
-                    setFocusSkillCenterNonce((n) => n + 1);
-                  }
+                  setSelectedBuildingTag(null);
+                  setShowDirectionsList(false);
                 }}
                 data-testid="map-nav-target-select"
               >
-                <option value="">{locations.length === 0 ? 'Venues & Indoor Rooms...' : 'Navigate to...'}</option>
-                {locations.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {loc.is_hotspot ? '★ ' : ''}
-                    {loc.name}
+                <option value="">Select Building...</option>
+                {KMC_DROPDOWN_BUILDINGS.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
                   </option>
                 ))}
-                <optgroup label="Indoor • KMC Main Bldg (Ground Floor Only)">
-                  {MAIN_BLDG_DESTINATIONS.map((room) => (
-                    <option key={room.id} value={room.id}>
-                      {room.name}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Indoor • KMC Skill Center (G / 1F / 2F)">
-                  {SKILL_CENTER_DESTINATIONS.map((room) => (
-                    <option key={room.id} value={room.id}>
-                      {room.name}
-                    </option>
-                  ))}
-                </optgroup>
-                <optgroup label="Indoor • Sports Auditorium (Ground Floor Only)">
-                  {SPORTS_AUDITORIUM_DESTINATIONS.map((room) => (
-                    <option key={room.id} value={room.id}>
-                      {room.name}
-                    </option>
-                  ))}
-                </optgroup>
               </select>
 
               <button
@@ -3266,49 +3291,46 @@ export function KmcCampusMap({
                     ? `Within ${navMetrics?.distanceLabel} of destination`
                     : `Step: ${formatDistance(nextStep.distanceMeters)} • Total: ${navMetrics?.distanceLabel} (~${navMetrics?.walkMinutes} min walk)`}
                 </div>
-                {activeIndoorRoom && (
-                  <div
-                    data-testid="indoor-signage-cue"
-                    style={{ fontSize: '0.67rem', color: '#e5c085', marginTop: '0.1rem' }}
+                {showDirectionsList && activeSteps.length > 0 && (
+                  <ol
+                    data-testid="building-directions-steps"
+                    style={{
+                      margin: '0.32rem 0 0',
+                      padding: '0.28rem 0.2rem 0.1rem 1.15rem',
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      maxHeight: '110px',
+                      overflowY: 'auto',
+                      display: 'grid',
+                      gap: '0.18rem',
+                      fontSize: '0.68rem',
+                      color: '#dfd8c7',
+                    }}
                   >
-                    {activeIndoorRoom.signageCue}
-                  </div>
-                )}
-                {hybridIndoorRouteOptions.length > 1 && (
-                  <div
-                    data-testid="indoor-route-options"
-                    style={{ display: 'flex', flexWrap: 'wrap', gap: '0.28rem', marginTop: '0.26rem', alignItems: 'center' }}
-                  >
-                    <span style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>Via:</span>
-                    {hybridIndoorRouteOptions.map((opt, idx) => {
-                      const selected = hybridIndoorRoute?.optionId === opt.optionId;
-                      return (
-                        <button
-                          key={opt.optionId}
-                          type="button"
-                          data-testid={`route-opt-${opt.optionId}`}
-                          onClick={() => setSelectedIndoorRouteId(opt.optionId)}
-                          style={{
-                            padding: '0.13rem 0.44rem',
-                            borderRadius: '4px',
-                            fontSize: '0.66rem',
-                            fontWeight: selected ? 800 : 600,
-                            cursor: 'pointer',
-                            border: selected ? '1px solid #d83a2f' : '1px solid var(--border-subtle)',
-                            background: selected ? 'var(--accent-crimson)' : 'rgba(28, 28, 26, 0.92)',
-                            color: selected ? '#f6f2e9' : 'var(--text-secondary)',
-                          }}
-                        >
-                          {opt.optionLabel} ({formatDistance(opt.totalMeters)}{idx === 0 ? ' Best' : ''})
-                        </button>
-                      );
-                    })}
-                  </div>
+                    {activeSteps.map((st, idx) => (
+                      <li key={`dir-${idx}`}>
+                        {st.instruction}{' '}
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          ({formatDistance(st.distanceMeters)})
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
                 )}
               </div>
             </div>
 
-            <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0 }}>
+            <div style={{ display: 'flex', gap: '0.35rem', flexShrink: 0, alignItems: 'center' }}>
+              {activeSteps.length > 0 && (
+                <button
+                  type="button"
+                  className={`btn ${showDirectionsList ? 'btn-primary' : 'btn-ghost'}`}
+                  style={{ padding: '0.24rem 0.5rem', fontSize: '0.7rem' }}
+                  onClick={() => setShowDirectionsList((v) => !v)}
+                  data-testid="toggle-directions-steps-btn"
+                >
+                  Directions
+                </button>
+              )}
               <button
                 type="button"
                 className="btn"
@@ -3591,7 +3613,7 @@ export function KmcCampusMap({
             activeIndoorBuildingId={activeIndoorBuildingId}
             activeIndoorFloor={activeIndoorFloor}
             hybridIndoorRoute={hybridIndoorRoute}
-            onSelectIndoorRoom={handleSelectIndoorRoom}
+            onSelectBuildingTag={handleInspectBuildingTag}
             boundsRef={bounds}
             zoomLevel={zoomLevel}
             recenterNonce={recenterNonce}
@@ -3599,7 +3621,7 @@ export function KmcCampusMap({
         );
 
         const is2DOverview = viewMode === 'zoomed_overview' || (pickerMode && !allow3DPicker);
-        if (googleMapsConfigured && !activeIndoorRoom && activeIndoorFloor === null) {
+        if (googleMapsConfigured && activeIndoorFloor === null) {
           return renderGoogleStage(is2DOverview);
         }
         if (!webglFailed) {
@@ -3635,6 +3657,7 @@ export function KmcCampusMap({
               inspectedIndoorRoomId={inspectedIndoorPoi?.id ?? null}
               onSelectIndoorRoom={handleInspectIndoorPoi}
               onInspectSkillCenter={handleInspectSkillCenter}
+              onSelectBuildingTag={handleInspectBuildingTag}
               onSelectLocation={handleSelectLocation}
               onWebGlError={handleWebGlError}
             />
@@ -3646,7 +3669,76 @@ export function KmcCampusMap({
 
       {studioOverlayContent}
 
-      {/* Interactive Room / Lift / Stair Inspector Card */}
+      {/* Interactive Building Action Card (Tag Click -> Directions / Floor Plan) */}
+      {selectedBuildingTag && !pickerMode && (
+        <div
+          data-testid="building-nav-card"
+          style={{
+            position: 'absolute',
+            left: '0.65rem',
+            bottom: '4.35rem',
+            zIndex: 25,
+            width: 'min(320px, calc(100vw - 4.4rem))',
+            background: 'rgba(22, 22, 21, 0.96)',
+            border: '1px solid var(--border-subtle)',
+            borderLeft: '3px solid var(--accent-crimson)',
+            borderRadius: '6px',
+            padding: '0.62rem 0.72rem',
+            boxShadow: '0 8px 22px rgba(0, 0, 0, 0.72)',
+            display: 'grid',
+            gap: '0.42rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.45rem' }}>
+            <div style={{ minWidth: 0 }}>
+              <strong style={{ fontSize: '0.86rem', color: '#f6f2e9', display: 'block' }}>
+                {selectedBuildingTag.name}
+              </strong>
+              <span style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                {selectedBuildingTag.subtitle}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ padding: '0.14rem 0.34rem', flexShrink: 0 }}
+              onClick={() => setSelectedBuildingTag(null)}
+              aria-label="Close building details"
+              data-testid="close-building-card-btn"
+            >
+              <X size={13} />
+            </button>
+          </div>
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '0.28rem 0.65rem', fontSize: '0.74rem' }}
+              onClick={() => handleNavigateToBuilding(selectedBuildingTag)}
+              data-testid="building-directions-btn"
+            >
+              <Navigation2 size={13} /> Directions
+            </button>
+            {selectedBuildingTag.indoorBuildingId && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ padding: '0.28rem 0.58rem', fontSize: '0.73rem' }}
+                onClick={() => {
+                  const id = selectedBuildingTag.indoorBuildingId!;
+                  setSelectedBuildingTag(null);
+                  handleInspectSkillCenter(id);
+                }}
+                data-testid="building-floorplan-btn"
+              >
+                <Building2 size={13} /> Floor Plan
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Interactive Room / Lift / Stair Inspector Card (Browse Only — No Indoor Directions) */}
       {inspectedIndoorPoi && activeIndoorFloor !== null && !pickerMode && (
         <div
           data-testid="indoor-room-inspector"
@@ -3690,21 +3782,9 @@ export function KmcCampusMap({
             </button>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
-            {inspectedIndoorPoi.isDestination && (
-              <button
-                type="button"
-                className="btn btn-primary"
-                style={{ padding: '0.24rem 0.56rem', fontSize: '0.72rem' }}
-                onClick={() => handleSelectIndoorRoom(inspectedIndoorPoi)}
-                data-testid="indoor-route-here-btn"
-              >
-                <Navigation2 size={12} /> {activeTarget?.id === inspectedIndoorPoi.id ? 'Routing Active' : 'Route Here'}
-              </button>
-            )}
-
-            {inspectedIndoorPoi.connectedFloors &&
-              inspectedIndoorPoi.connectedFloors.map((targetFl) => {
+          {inspectedIndoorPoi.connectedFloors && inspectedIndoorPoi.connectedFloors.length > 0 && (
+            <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap', alignItems: 'center' }}>
+              {inspectedIndoorPoi.connectedFloors.map((targetFl) => {
                 const flLabel = targetFl === 0 ? 'G' : `${targetFl}F`;
                 const isCurrent = activeIndoorFloor === targetFl;
                 return (
@@ -3734,45 +3814,6 @@ export function KmcCampusMap({
                   </button>
                 );
               })}
-          </div>
-
-          {inspectedRouteOptions.length > 1 && (
-            <div
-              data-testid="inspector-route-options"
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                gap: '0.26rem',
-                paddingTop: '0.22rem',
-                borderTop: '1px solid rgba(255,255,255,0.08)',
-                alignItems: 'center',
-              }}
-            >
-              <span style={{ fontSize: '0.64rem', color: 'var(--text-muted)', fontWeight: 700 }}>Paths:</span>
-              {inspectedRouteOptions.map((opt) => {
-                const isActiveTargetHere = activeTarget?.id === inspectedIndoorPoi.id;
-                const selected = isActiveTargetHere && hybridIndoorRoute?.optionId === opt.optionId;
-                return (
-                  <button
-                    key={opt.optionId}
-                    type="button"
-                    data-testid={`inspector-route-opt-${opt.optionId}`}
-                    onClick={() => handleSelectIndoorRoom(inspectedIndoorPoi, opt.optionId)}
-                    style={{
-                      padding: '0.16rem 0.44rem',
-                      borderRadius: '4px',
-                      fontSize: '0.67rem',
-                      fontWeight: selected ? 800 : 600,
-                      cursor: 'pointer',
-                      border: selected ? '1px solid #d83a2f' : '1px solid var(--border-subtle)',
-                      background: selected ? 'var(--accent-crimson)' : 'rgba(32, 31, 29, 0.94)',
-                      color: selected ? '#f6f2e9' : 'var(--text-secondary)',
-                    }}
-                  >
-                    {opt.optionLabel} • {formatDistance(opt.totalMeters)}
-                  </button>
-                );
-              })}
             </div>
           )}
         </div>
@@ -3797,19 +3838,19 @@ export function KmcCampusMap({
         </div>
       )}
 
-      {/* Nearby Venues & Hotspots Radar Drawer (Center Pokéball Orb) */}
+      {/* Nearby Campus Buildings Drawer (Building-Only List, No Indoor Rooms) */}
       {radarOpen && !pickerMode && (
         <div className="pogo-radar-drawer" data-testid="pogo-radar-drawer">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.5rem' }}>
-            <strong>Nearby KMC Venues &amp; Hotspots</strong>
+            <strong>KMC Campus Buildings</strong>
             <button type="button" className="btn btn-ghost" style={{ padding: '0.15rem 0.4rem' }} onClick={() => setRadarOpen(false)}>
               <X size={14} />
             </button>
           </div>
           <div style={{ display: 'grid', gap: '0.45rem' }}>
-            {filteredLocations.map((loc) => (
+            {KMC_DROPDOWN_BUILDINGS.map((b) => (
               <button
-                key={loc.id}
+                key={b.id}
                 type="button"
                 className="card"
                 style={{
@@ -3819,101 +3860,18 @@ export function KmcCampusMap({
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
-                  borderLeft: activeTarget?.id === loc.id ? '3px solid var(--accent-crimson)' : undefined,
+                  color: 'var(--text-primary)',
+                  borderLeft: activeTarget?.id === b.id ? '3px solid var(--accent-crimson)' : undefined,
                 }}
-                onClick={() => handleSelectLocation(loc)}
+                onClick={() => handleNavigateToBuilding(b)}
               >
                 <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>
-                    {loc.is_hotspot ? '★ ' : ''}
-                    {loc.name}
-                  </div>
+                  <div style={{ fontWeight: 700, fontSize: '0.84rem' }}>{b.name}</div>
                   <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                    {categoryMap.get(loc.category_id)?.label} {loc.schedule_info ? `• ${loc.schedule_info}` : ''}
+                    {b.subtitle}
                   </div>
                 </div>
-                <span className="badge badge-crimson">Route</span>
-              </button>
-            ))}
-
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
-              KMC Main Bldg — Ground Floor Only (G)
-            </div>
-            {MAIN_BLDG_DESTINATIONS.map((room) => (
-              <button
-                key={room.id}
-                type="button"
-                className="card"
-                style={{
-                  padding: '0.5rem 0.7rem',
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  borderLeft: activeTarget?.id === room.id ? '3px solid var(--accent-crimson)' : undefined,
-                }}
-                onClick={() => handleSelectIndoorRoom(room)}
-              >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{room.name}</div>
-                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{room.signageCue}</div>
-                </div>
-                <span className="badge badge-crimson">G</span>
-              </button>
-            ))}
-
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
-              KMC Skill Center — Indoor Rooms (G / 1F / 2F)
-            </div>
-            {SKILL_CENTER_DESTINATIONS.map((room) => (
-              <button
-                key={room.id}
-                type="button"
-                className="card"
-                style={{
-                  padding: '0.5rem 0.7rem',
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  borderLeft: activeTarget?.id === room.id ? '3px solid var(--accent-crimson)' : undefined,
-                }}
-                onClick={() => handleSelectIndoorRoom(room)}
-              >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{room.name}</div>
-                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{room.signageCue}</div>
-                </div>
-                <span className="badge badge-crimson">{room.floor === 0 ? 'G' : `${room.floor}F`}</span>
-              </button>
-            ))}
-
-            <div style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-secondary)', marginTop: '0.35rem' }}>
-              Sports Auditorium — Ground Floor Only (G)
-            </div>
-            {SPORTS_AUDITORIUM_DESTINATIONS.map((room) => (
-              <button
-                key={room.id}
-                type="button"
-                className="card"
-                style={{
-                  padding: '0.5rem 0.7rem',
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  borderLeft: activeTarget?.id === room.id ? '3px solid var(--accent-crimson)' : undefined,
-                }}
-                onClick={() => handleSelectIndoorRoom(room)}
-              >
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: '0.82rem' }}>{room.name}</div>
-                  <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>{room.signageCue}</div>
-                </div>
-                <span className="badge badge-crimson">G</span>
+                <span className="badge badge-crimson">Directions</span>
               </button>
             ))}
           </div>
@@ -3958,7 +3916,7 @@ export function KmcCampusMap({
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {activeTarget
                 ? `${navMetrics?.distanceLabel} (${navMetrics?.walkMinutes}m)`
-                : `${filteredLocations.length} Nearby`}
+                : `${KMC_DROPDOWN_BUILDINGS.length} Buildings`}
             </span>
           </button>
         </div>

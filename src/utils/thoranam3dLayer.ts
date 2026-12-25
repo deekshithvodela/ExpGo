@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
   MercatorCoordinate,
@@ -37,11 +38,11 @@ interface ProceduralStoneTextures {
 function disposeObject3D(root: THREE.Object3D): void {
   const disposedTextures = new Set<THREE.Texture>();
   root.traverse((obj) => {
-    const mesh = obj as THREE.Mesh;
-    if (mesh.geometry) {
-      mesh.geometry.dispose();
+    const renderObj = obj as THREE.Mesh | THREE.LineSegments;
+    if (renderObj.geometry) {
+      renderObj.geometry.dispose();
     }
-    const mat = mesh.material;
+    const mat = renderObj.material;
     const mats = Array.isArray(mat) ? mat : mat ? [mat] : [];
     for (const m of mats) {
       const std = m as THREE.MeshStandardMaterial;
@@ -54,6 +55,30 @@ function disposeObject3D(root: THREE.Object3D): void {
       m.dispose();
     }
   });
+}
+
+/** Generate a soft crimson radial energy glow texture for the Main Gate median plinth. */
+function createPlinthGlowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  if (typeof navigator !== 'undefined' && /jsdom/i.test(navigator.userAgent)) return null;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const grad = ctx.createRadialGradient(64, 64, 6, 64, 64, 62);
+  grad.addColorStop(0.0, 'rgba(235, 68, 54, 0.72)');
+  grad.addColorStop(0.32, 'rgba(216, 58, 47, 0.42)');
+  grad.addColorStop(0.68, 'rgba(155, 28, 22, 0.14)');
+  grad.addColorStop(1.0, 'rgba(120, 18, 14, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
 }
 
 /**
@@ -505,10 +530,10 @@ export function buildKakatiyaThoranamGroup(): THREE.Group {
     });
 
   const palette: ThoranamPalette = {
-    creviceStone: makeStoneMat(0x4a4e54, 0.90, 0.04),
-    monolithStone: makeStoneMat(0x5e6268, 0.84, 0.05),
-    carvedTrim: makeStoneMat(0x747670, 0.78, 0.07),
-    crownBevel: makeStoneMat(0x8e8b7e, 0.72, 0.08),
+    creviceStone: makeStoneMat(0x32353a, 0.92, 0.04),
+    monolithStone: makeStoneMat(0x44474d, 0.85, 0.05),
+    carvedTrim: makeStoneMat(0x5b5d58, 0.78, 0.07),
+    crownBevel: makeStoneMat(0x757268, 0.72, 0.08),
     contactShadow: textures
       ? new THREE.MeshBasicMaterial({
           map: textures.aoShadowMap,
@@ -594,13 +619,328 @@ export function buildKakatiyaThoranamGroup(): THREE.Group {
   return group;
 }
 
+interface VeinBranchSpec {
+  pts: Array<[number, number, number]>;
+  radius: number;
+  phase: number;
+  speed: number;
+  segments?: number;
+}
+
+export interface ThoranamVeinAuraHandle {
+  group: THREE.Group;
+  wireframeLines: THREE.LineSegments | null;
+  update: (elapsedSec: number) => void;
+}
+
+const THORANAM_AURORA_CONTROLLERS = new WeakMap<MapLibreMap, (enabled: boolean) => void>();
+
+/**
+ * Enable or disable the animated "Old Stone / New Blood" veins, wireframe contour, and plinth
+ * pulse for the given MapLibre instance (kept active only in 3D view).
+ */
+export function setThoranamAuraEnabled(map: MapLibreMap, enabled: boolean): void {
+  const ctrl = THORANAM_AURORA_CONTROLLERS.get(map);
+  if (ctrl) ctrl(enabled);
+}
+
+/**
+ * Construct the translucent architectural wireframe contours, climbing 3D crimson arterial veins
+ * with traveling white-hot energy pulses, and Main Gate plinth glow wrapped strictly around the
+ * Kala Thoranam stone monument.
+ */
+export function buildThoranamVeinAuraGroup(stoneGroup?: THREE.Group): ThoranamVeinAuraHandle {
+  const group = new THREE.Group();
+  group.name = 'thoranam-aura-fx';
+
+  // 1. Single-draw-call pale limestone architectural contour wireframe
+  let wireframeLines: THREE.LineSegments | null = null;
+  if (stoneGroup) {
+    stoneGroup.updateMatrixWorld(true);
+    const edgeGeos: THREE.BufferGeometry[] = [];
+    stoneGroup.traverse((obj) => {
+      if (!(obj instanceof THREE.Mesh) || obj.name === 'thoranam-contact-ao' || !obj.geometry) {
+        return;
+      }
+      const edges = new THREE.EdgesGeometry(obj.geometry, 28);
+      edges.applyMatrix4(obj.matrix);
+      edgeGeos.push(edges);
+    });
+    if (edgeGeos.length > 0) {
+      const mergedEdges = mergeGeometries(edgeGeos, false);
+      for (const eg of edgeGeos) eg.dispose();
+      if (mergedEdges) {
+        const edgeMat = new THREE.LineBasicMaterial({
+          color: 0xd8d1be,
+          transparent: true,
+          opacity: 0.19,
+          depthWrite: false,
+        });
+        wireframeLines = new THREE.LineSegments(mergedEdges, edgeMat);
+        wireframeLines.name = 'thoranam-contour-wireframe';
+        group.add(wireframeLines);
+      }
+    }
+  }
+
+  // 2. Branching 3D arterial crimson veins wrapped cleanly around front (+Z) & back (-Z) faces
+  const veinSpecs: VeinBranchSpec[] = [];
+  for (const zSign of [1, -1] as const) {
+    const pz = zSign * 0.455;
+    const bandZ = zSign * 0.505;
+    const beamZ = zSign * 0.55;
+    const phBias = zSign > 0 ? 0.0 : 0.37;
+
+    // Left outer pillar (-3.10) creeping up into entablature
+    veinSpecs.push({
+      pts: [
+        [-3.48, 0.36, pz * 0.95],
+        [-3.22, 1.45, pz],
+        [-2.86, 2.75, pz * 1.04],
+        [-3.26, 4.10, pz],
+        [-3.02, 5.45, pz * 1.04],
+        [-3.18, 6.72, beamZ],
+      ],
+      radius: 0.044,
+      phase: 0.08 + phBias,
+      speed: 0.24,
+      segments: 26,
+    });
+
+    // Left inner pillar (-1.79) splitting upward and inward along central arch corner
+    veinSpecs.push({
+      pts: [
+        [-2.08, 0.36, pz * 0.98],
+        [-1.64, 1.55, pz * 1.02],
+        [-1.96, 2.95, bandZ],
+        [-1.58, 4.45, pz],
+        [-1.42, 5.75, pz * 0.98],
+        [-0.78, 6.66, beamZ * 0.96],
+      ],
+      radius: 0.042,
+      phase: 0.29 + phBias,
+      speed: 0.27,
+      segments: 26,
+    });
+
+    // Left collar cross-braid + outer Makara bracket vein
+    veinSpecs.push({
+      pts: [
+        [-2.92, 2.45, pz],
+        [-2.35, 3.35, bandZ],
+        [-1.82, 4.15, pz],
+      ],
+      radius: 0.032,
+      phase: 0.54 + phBias,
+      speed: 0.30,
+      segments: 14,
+    });
+    veinSpecs.push({
+      pts: [
+        [-3.26, 4.45, pz * 0.9],
+        [-3.68, 5.20, pz * 0.86],
+        [-4.06, 6.18, pz * 0.82],
+      ],
+      radius: 0.034,
+      phase: 0.72 + phBias,
+      speed: 0.26,
+      segments: 14,
+    });
+
+    // Right inner pillar (+1.79) creeping up & curling inward under central arch
+    veinSpecs.push({
+      pts: [
+        [2.05, 0.36, pz * 0.98],
+        [1.60, 1.65, pz * 1.02],
+        [1.94, 3.05, bandZ],
+        [1.56, 4.55, pz],
+        [1.36, 5.82, pz * 0.98],
+        [0.72, 6.68, beamZ * 0.96],
+      ],
+      radius: 0.043,
+      phase: 0.41 + phBias,
+      speed: 0.25,
+      segments: 26,
+    });
+
+    // Right outer pillar (+3.10) creeping up into right entablature
+    veinSpecs.push({
+      pts: [
+        [3.42, 0.36, pz * 0.95],
+        [2.94, 1.50, pz],
+        [3.28, 2.85, bandZ],
+        [2.90, 4.25, pz * 1.04],
+        [3.22, 5.55, pz],
+        [3.12, 6.74, beamZ],
+      ],
+      radius: 0.044,
+      phase: 0.66 + phBias,
+      speed: 0.23,
+      segments: 26,
+    });
+
+    // Right collar cross-braid + outer Makara bracket vein
+    veinSpecs.push({
+      pts: [
+        [1.82, 2.20, pz],
+        [2.45, 3.18, bandZ],
+        [3.04, 4.05, pz],
+      ],
+      radius: 0.032,
+      phase: 0.85 + phBias,
+      speed: 0.29,
+      segments: 14,
+    });
+    veinSpecs.push({
+      pts: [
+        [3.24, 4.50, pz * 0.9],
+        [3.70, 5.26, pz * 0.86],
+        [4.08, 6.22, pz * 0.82],
+      ],
+      radius: 0.034,
+      phase: 0.17 + phBias,
+      speed: 0.28,
+      segments: 14,
+    });
+
+    // Upper horizontal entablature bridge + central Kudu crown surge
+    veinSpecs.push({
+      pts: [
+        [-3.22, 6.72, beamZ],
+        [-1.85, 6.86, beamZ * 1.04],
+        [0.0, 6.76, beamZ * 1.06],
+        [1.85, 6.88, beamZ * 1.04],
+        [3.18, 6.74, beamZ],
+      ],
+      radius: 0.042,
+      phase: 0.12 + phBias,
+      speed: 0.22,
+      segments: 28,
+    });
+    veinSpecs.push({
+      pts: [
+        [-1.15, 7.12, beamZ * 0.92],
+        [-0.56, 7.82, zSign * 0.34],
+        [0.0, 8.28, zSign * 0.34],
+        [0.58, 7.80, zSign * 0.34],
+        [1.16, 7.12, beamZ * 0.92],
+      ],
+      radius: 0.032,
+      phase: 0.48 + phBias,
+      speed: 0.26,
+      segments: 20,
+    });
+  }
+
+  const veinGeos: THREE.BufferGeometry[] = [];
+  for (const spec of veinSpecs) {
+    const curve = new THREE.CatmullRomCurve3(
+      spec.pts.map(([x, y, z]) => new THREE.Vector3(x, y, z))
+    );
+    const tube = new THREE.TubeGeometry(curve, spec.segments ?? 20, spec.radius, 6, false);
+    const count = tube.attributes.position.count;
+    const phaseArr = new Float32Array(count).fill(spec.phase);
+    const speedArr = new Float32Array(count).fill(spec.speed);
+    tube.setAttribute('aPhase', new THREE.BufferAttribute(phaseArr, 1));
+    tube.setAttribute('aSpeed', new THREE.BufferAttribute(speedArr, 1));
+    veinGeos.push(tube);
+  }
+
+  const mergedVeins = mergeGeometries(veinGeos, false);
+  for (const vg of veinGeos) vg.dispose();
+
+  const veinShaderMat = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      attribute float aPhase;
+      attribute float aSpeed;
+      varying vec2 vUv;
+      varying float vPhase;
+      varying float vSpeed;
+      void main() {
+        vUv = uv;
+        vPhase = aPhase;
+        vSpeed = aSpeed;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      varying vec2 vUv;
+      varying float vPhase;
+      varying float vSpeed;
+      void main() {
+        float wave = fract(vPhase + uTime * vSpeed - vUv.x);
+        float tail = smoothstep(0.30, 0.0, wave);
+        float headDist = min(wave, 1.0 - wave);
+        float head = smoothstep(0.036, 0.005, headDist);
+        float breath = 0.80 + 0.20 * sin(uTime * 2.2 + vPhase * 6.28318);
+        float tipFade = smoothstep(0.0, 0.035, vUv.x) * smoothstep(1.0, 0.96, vUv.x);
+
+        vec3 deepVein = vec3(0.68, 0.12, 0.09) * breath;
+        vec3 crimsonTail = vec3(0.97, 0.28, 0.20);
+        vec3 hotSpark = vec3(1.0, 0.95, 0.88);
+
+        vec3 col = mix(deepVein, crimsonTail, tail * 0.90);
+        col = mix(col, hotSpark, head);
+        float alpha = clamp((0.72 * breath + tail * 0.22 + head * 0.28) * tipFade, 0.0, 1.0);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+
+  if (mergedVeins) {
+    const veinMesh = new THREE.Mesh(mergedVeins, veinShaderMat);
+    veinMesh.name = 'thoranam-crimson-veins';
+    group.add(veinMesh);
+  }
+
+  // 3. Soft pulsing crimson ground energy halo beneath Main Gate plinth
+  const glowTex = createPlinthGlowTexture();
+  let plinthMat: THREE.MeshBasicMaterial | null = null;
+  if (glowTex) {
+    plinthMat = new THREE.MeshBasicMaterial({
+      map: glowTex,
+      transparent: true,
+      opacity: 0.34,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+    });
+    const plinthHalo = new THREE.Mesh(new THREE.PlaneGeometry(10.6, 3.6), plinthMat);
+    plinthHalo.name = 'thoranam-plinth-glow';
+    plinthHalo.rotation.x = -Math.PI / 2;
+    plinthHalo.position.set(0, 0.025, 0);
+    group.add(plinthHalo);
+  }
+
+  return {
+    group,
+    wireframeLines,
+    update(elapsedSec: number) {
+      veinShaderMat.uniforms.uTime.value = elapsedSec;
+      if (plinthMat) {
+        plinthMat.opacity = 0.28 + 0.12 * Math.sin(elapsedSec * 2.2);
+      }
+    },
+  };
+}
+
 /**
  * Create a MapLibre GL CustomLayerInterface that renders the lit 3D Kakatiya Kala Thoranam
  * sculpture (or drop-in `.glb` model from `public/models/kakatiya-thoranam.glb`) natively
- * aligned inside MapLibre's WebGL scene.
+ * aligned inside MapLibre's WebGL scene, with "Old Stone / New Blood" animated veins shown
+ * strictly in 3D view when the monument is visible in viewport.
  */
 export function createKalaThoranamCustomLayer(
-  baseUrl = import.meta.env.BASE_URL ?? '/'
+  baseUrl = import.meta.env.BASE_URL ?? '/',
+  initialAuraEnabled = true
 ): CustomLayerInterface {
   const merc = MercatorCoordinate.fromLngLat(
     [KALA_THORANAM_COORDS.lng, KALA_THORANAM_COORDS.lat],
@@ -613,7 +953,62 @@ export function createKalaThoranamCustomLayer(
   let scene: THREE.Scene | null = null;
   let renderer: THREE.WebGLRenderer | null = null;
   let rootAnchor: THREE.Group | null = null;
+  let auraHandle: ThoranamVeinAuraHandle | null = null;
+  let mapRef: MapLibreMap | null = null;
+  let auraEnabled = initialAuraEnabled;
   let disposed = false;
+  let rafId = 0;
+  let startTimeMs = 0;
+
+  const prefersReducedMotion = () =>
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const isMonumentInView = (map: MapLibreMap): boolean => {
+    if (map.getZoom() < 14.5) return false;
+    const bounds = map.getBounds();
+    if (!bounds) return true;
+    const pad = 0.0022;
+    return (
+      KALA_THORANAM_COORDS.lng >= bounds.getWest() - pad &&
+      KALA_THORANAM_COORDS.lng <= bounds.getEast() + pad &&
+      KALA_THORANAM_COORDS.lat >= bounds.getSouth() - pad &&
+      KALA_THORANAM_COORDS.lat <= bounds.getNorth() + pad
+    );
+  };
+
+  const stopLoop = () => {
+    if (rafId && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = 0;
+  };
+
+  const scheduleNextFrame = () => {
+    if (
+      disposed ||
+      rafId ||
+      !auraEnabled ||
+      !mapRef ||
+      prefersReducedMotion() ||
+      (typeof document !== 'undefined' && document.hidden) ||
+      !isMonumentInView(mapRef)
+    ) {
+      return;
+    }
+    if (typeof requestAnimationFrame !== 'function') return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      if (!disposed && auraEnabled && mapRef) {
+        mapRef.triggerRepaint();
+      }
+    });
+  };
+
+  const handleViewportOrVisibilityChange = () => {
+    scheduleNextFrame();
+  };
 
   const modelMatrix = new THREE.Matrix4()
     .makeTranslation(merc.x, merc.y, merc.z)
@@ -628,22 +1023,45 @@ export function createKalaThoranamCustomLayer(
 
     onAdd(map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext) {
       disposed = false;
+      mapRef = map;
+      startTimeMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       camera = new THREE.Camera();
       scene = new THREE.Scene();
 
       // Natural golden-hour directional sunlight + cool sky bounce preserving crisp stone contrast
-      const ambient = new THREE.AmbientLight(0xeef2f6, 0.55);
-      const hemi = new THREE.HemisphereLight(0xf6f8fc, 0x26292e, 1.05);
-      const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.35);
+      const ambient = new THREE.AmbientLight(0xeef2f6, 0.52);
+      const hemi = new THREE.HemisphereLight(0xf6f8fc, 0x222428, 1.0);
+      const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.25);
       keyLight.position.set(18, 28, -22);
-      const skyRimLight = new THREE.DirectionalLight(0xbcd0ea, 0.95);
+      const skyRimLight = new THREE.DirectionalLight(0xbcd0ea, 0.9);
       skyRimLight.position.set(-20, 18, 18);
       scene.add(ambient, hemi, keyLight, skyRimLight);
 
       rootAnchor = new THREE.Group();
       const proceduralMesh = buildKakatiyaThoranamGroup();
-      rootAnchor.add(proceduralMesh);
+      auraHandle = buildThoranamVeinAuraGroup(proceduralMesh);
+      auraHandle.group.visible = auraEnabled;
+      rootAnchor.add(proceduralMesh, auraHandle.group);
       scene.add(rootAnchor);
+
+      THORANAM_AURORA_CONTROLLERS.set(map, (enabled: boolean) => {
+        auraEnabled = enabled;
+        if (auraHandle) {
+          auraHandle.group.visible = enabled;
+        }
+        if (!enabled) {
+          stopLoop();
+        } else {
+          scheduleNextFrame();
+        }
+        map.triggerRepaint();
+      });
+
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', handleViewportOrVisibilityChange);
+      }
+      map.on('moveend', handleViewportOrVisibilityChange);
+      map.on('zoomend', handleViewportOrVisibilityChange);
 
       renderer = new THREE.WebGLRenderer({
         canvas: map.getCanvas(),
@@ -679,6 +1097,11 @@ export function createKalaThoranamCustomLayer(
           }
           rootAnchor.remove(proceduralMesh);
           disposeObject3D(proceduralMesh);
+          if (auraHandle?.wireframeLines && auraHandle.group) {
+            auraHandle.group.remove(auraHandle.wireframeLines);
+            disposeObject3D(auraHandle.wireframeLines);
+            auraHandle.wireframeLines = null;
+          }
           rootAnchor.add(loaded);
           map.triggerRepaint();
         },
@@ -687,23 +1110,44 @@ export function createKalaThoranamCustomLayer(
           // Expected when optional .glb file is absent: sculpted Three.js mesh stays active cleanly
         }
       );
+
+      scheduleNextFrame();
     },
 
     render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
       if (!renderer || !scene || !camera) return;
+      if (auraEnabled && auraHandle && !prefersReducedMotion()) {
+        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        auraHandle.update((now - startTimeMs) * 0.001);
+      }
       const mat = args.defaultProjectionData?.mainMatrix ?? args.modelViewProjectionMatrix;
       const proj = new THREE.Matrix4().fromArray(mat as ArrayLike<number>);
       camera.projectionMatrix = proj.multiply(modelMatrix);
       renderer.resetState();
       renderer.render(scene, camera);
+
+      if (auraEnabled) {
+        scheduleNextFrame();
+      }
     },
 
     onRemove() {
       disposed = true;
+      stopLoop();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleViewportOrVisibilityChange);
+      }
+      if (mapRef) {
+        mapRef.off('moveend', handleViewportOrVisibilityChange);
+        mapRef.off('zoomend', handleViewportOrVisibilityChange);
+        THORANAM_AURORA_CONTROLLERS.delete(mapRef);
+        mapRef = null;
+      }
       if (rootAnchor) {
         disposeObject3D(rootAnchor);
         rootAnchor = null;
       }
+      auraHandle = null;
       scene = null;
       camera = null;
       renderer = null;

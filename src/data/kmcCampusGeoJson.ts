@@ -1192,6 +1192,96 @@ export const KMC_VISUAL_CAMPUS_POLYGON: Array<[number, number]> = [[79.5887, 18.
 
 export const KMC_BUILDING_LABELS_GEOJSON = {"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {"label": "Main Building", "kind": "major"}, "geometry": {"type": "Point", "coordinates": [79.59106, 18.00122]}}, {"type": "Feature", "properties": {"label": "Skill Center", "kind": "major"}, "geometry": {"type": "Point", "coordinates": [79.59128, 18.00227]}}, {"type": "Feature", "properties": {"label": "Sports Auditorium", "kind": "major"}, "geometry": {"type": "Point", "coordinates": [79.59177, 18.00226]}}, {"type": "Feature", "properties": {"label": "KMC Cricket Ground", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.59078, 18.0033]}}, {"type": "Feature", "properties": {"label": "Library", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58987, 18.00164]}}, {"type": "Feature", "properties": {"label": "MRU", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58994, 18.00128]}}, {"type": "Feature", "properties": {"label": "Post Office", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58928, 18.00158]}}, {"type": "Feature", "properties": {"label": "NRI Alumni Auditorium", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.59085, 17.99944]}}, {"type": "Feature", "properties": {"label": "I \u2665 KMC", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.5904, 18.00017]}}, {"type": "Feature", "properties": {"label": "Gymkhana (G)\nStudent Body Room (1F)", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.59181, 18.00017]}}, {"type": "Feature", "properties": {"label": "Government College\nof Nursing", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.5937, 17.99879]}}, {"type": "Feature", "properties": {"label": "KMC Guest House", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58923, 17.99884]}}, {"type": "Feature", "properties": {"label": "District TB\nControl Office", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58895, 17.9991]}}, {"type": "Feature", "properties": {"label": "KMC Super Speciality\nHospital (PMSSY)", "kind": "hospital"}, "geometry": {"type": "Point", "coordinates": [79.58812, 18.00026]}}, {"type": "Feature", "properties": {"label": "Mahatma Gandhi Memorial\nSuper Speciality Hospital (MGMSS \u2022 24 Floors)", "kind": "hospital"}, "geometry": {"type": "Point", "coordinates": [79.59225, 17.99585]}}, {"type": "Feature", "properties": {"label": "Union Bank", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58902, 17.99758]}}, {"type": "Feature", "properties": {"label": "Main Gate Inward", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58848, 17.99738]}}, {"type": "Feature", "properties": {"label": "Main Gate Outward", "kind": "campus"}, "geometry": {"type": "Point", "coordinates": [79.58882, 17.99722]}}, {"type": "Feature", "properties": {"label": "Ladies Hostel", "kind": "hostel"}, "geometry": {"type": "Point", "coordinates": [79.58888, 18.00263]}}, {"type": "Feature", "properties": {"label": "Boys & Rayudu Hostel", "kind": "hostel"}, "geometry": {"type": "Point", "coordinates": [79.59253, 18.00255]}}]} as const;
 
+export interface CampusBuildingNavTarget {
+  id: string;
+  name: string;
+  slug: string;
+  rawLabel: string;
+  subtitle: string;
+  kind: string;
+  latitude: number;
+  longitude: number;
+  indoorBuildingId?: 'kmc-main-bldg' | 'kmc-skill-center' | 'kmc-sports-auditorium';
+}
+
+const NON_BUILDING_MAP_TAGS = new Set(['I ♥ KMC', 'Main Gate Inward', 'Main Gate Outward']);
+
+const LIST_EXCLUDED_PATTERNS = [
+  /cricket\s*ground/i,
+  /gymkhana|gym|student\s*body/i,
+  /mgmss|mahatma\s*gandhi/i,
+  /super\s*speciality|pmssy/i,
+  /nursing/i,
+  /\btb\b|district\s*tb/i,
+  /guest\s*house/i,
+  /hostel/i,
+];
+
+function buildingIndoorIdForName(
+  name: string
+): CampusBuildingNavTarget['indoorBuildingId'] {
+  if (name === 'Main Building') return 'kmc-main-bldg';
+  if (name === 'Skill Center') return 'kmc-skill-center';
+  if (name === 'Sports Auditorium') return 'kmc-sports-auditorium';
+  return undefined;
+}
+
+/** Every campus building name tag rendered on the map (clickable to inspect & navigate). */
+export const KMC_CLICKABLE_BUILDING_TAGS: readonly CampusBuildingNavTarget[] =
+  KMC_BUILDING_LABELS_GEOJSON.features
+    .filter((f) => !NON_BUILDING_MAP_TAGS.has(f.properties.label))
+    .map((f) => {
+      const singleName = f.properties.label.replace(/\n+/g, ' ').trim();
+      const slug = singleName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '');
+      const [lng, lat] = f.geometry.coordinates;
+      return {
+        id: `bldg-${slug}`,
+        name: singleName,
+        slug,
+        rawLabel: f.properties.label,
+        subtitle: f.properties.kind === 'hospital' ? 'Hospital Complex' : 'KMC Campus Building',
+        kind: f.properties.kind,
+        latitude: lat,
+        longitude: lng,
+        indoorBuildingId: buildingIndoorIdForName(singleName),
+      };
+    });
+
+/** Curated 8 core campus buildings displayed in the dropdown & Nearby lists. */
+export const KMC_DROPDOWN_BUILDINGS: readonly CampusBuildingNavTarget[] =
+  KMC_CLICKABLE_BUILDING_TAGS.filter(
+    (b) => !LIST_EXCLUDED_PATTERNS.some((rx) => rx.test(b.name))
+  );
+
+const CLICKABLE_BUILDING_BY_RAW_LABEL = new Map(
+  KMC_CLICKABLE_BUILDING_TAGS.map((b) => [b.rawLabel, b])
+);
+
+export function findClickableBuildingByLabel(label: string): CampusBuildingNavTarget | null {
+  return CLICKABLE_BUILDING_BY_RAW_LABEL.get(label) ?? null;
+}
+
+export function toCampusMapLocation(b: CampusBuildingNavTarget) {
+  return {
+    id: b.id,
+    category_id: 'campus-building',
+    name: b.name,
+    subtitle: b.subtitle,
+    description: b.subtitle,
+    schedule_info: '',
+    latitude: b.latitude,
+    longitude: b.longitude,
+    custom_icon_url: null,
+    is_hotspot: false,
+    hotspot_badge_text: '',
+    is_verified_coordinate: true,
+    is_active: true,
+  };
+}
+
 export const KMC_CAMPUS_TREES_META: CampusTreeMeta[] = [
   {
     "id": "tree-aud-ashoka-1",

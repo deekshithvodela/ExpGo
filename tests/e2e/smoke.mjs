@@ -224,13 +224,13 @@ async function main() {
           navigator.geolocation.getCurrentPosition = (ok, _err, opts) => {
             if (!opts?.enableHighAccuracy) setTimeout(() => ok(fakePos), 15);
           };
-          navigator.geolocation.clearWatch = () => {};
+          navigator.geolocation.clearWatch = () => { };
         });
       } else {
         await subPage.addInitScript(() => {
           navigator.geolocation.watchPosition = () => 9993;
-          navigator.geolocation.getCurrentPosition = () => {};
-          navigator.geolocation.clearWatch = () => {};
+          navigator.geolocation.getCurrentPosition = () => { };
+          navigator.geolocation.clearWatch = () => { };
         });
       }
       await subPage.goto(baseUrl, { waitUntil: 'domcontentloaded' });
@@ -250,6 +250,18 @@ async function main() {
       throw new Error('Expected Pokeball orb to be removed');
     }
 
+    const dropdownOptions = await page.$$eval('[data-testid="map-nav-target-select"] option', (els) =>
+      els.map((el) => el.textContent?.trim() ?? '')
+    );
+    if (dropdownOptions.length !== 9) {
+      throw new Error(`Expected 8 buildings + placeholder in dropdown, got: ${JSON.stringify(dropdownOptions)}`);
+    }
+    for (const txt of dropdownOptions) {
+      if (/gym|mgmss|speciality|pmssy|nursing|tb|guest|hostel|dissection|anatomy/i.test(txt)) {
+        throw new Error(`Excluded item leaked into dropdown: ${txt}`);
+      }
+    }
+
     const firstTargetValue = await page.$eval(
       '[data-testid="map-nav-target-select"] option:nth-child(2)',
       (el) => el.getAttribute('value') ?? ''
@@ -257,11 +269,14 @@ async function main() {
     await page.selectOption('[data-testid="map-nav-target-select"]', firstTargetValue);
     const bannerText = await page.textContent('[data-testid="inapp-turn-banner"]');
     if (!bannerText?.includes('Total:')) throw new Error(`Missing distance summary in banner: ${bannerText}`);
+    await page.click('[data-testid="toggle-directions-steps-btn"]');
+    await page.waitForSelector('[data-testid="building-directions-steps"]');
+    await page.click('[data-testid="toggle-directions-steps-btn"]');
     if ((await page.$$('a[href*="google.com/maps/dir"]')).length > 0) {
       throw new Error('Unexpected external Google Maps link found');
     }
 
-    // Skill Center multi-floor selector + inspector + North snap
+    // Skill Center multi-floor selector + room browser (no indoor directions) + North snap
     await page.click('[data-testid="toggle-skillcenter-floors-btn"]');
     await page.waitForSelector('[data-testid="indoor-floor-selector"]');
     if (hasWebglStage) {
@@ -270,14 +285,9 @@ async function main() {
       await page.click('[data-testid="inspector-jump-floor-2"]');
       await page.waitForSelector('[data-testid="indoor-floor-banner"]:has-text("2nd Floor (2F)")');
       await page.click('[data-testid="indoor-poi-poi-2-skilllab"]');
-      await page.click('[data-testid="indoor-route-here-btn"]');
-      const optIds = await page.$$eval('[data-testid^="route-opt-"]', (els) =>
-        els.map((el) => el.getAttribute('data-testid') ?? '')
-      );
-      if (optIds[optIds.length - 1] !== 'route-opt-main-lift' || optIds[0]?.includes('main-lift')) {
-        throw new Error(`Expected stairs prioritized before Lift, got: ${JSON.stringify(optIds)}`);
+      if ((await page.locator('[data-testid="indoor-route-here-btn"]').count()) !== 0) {
+        throw new Error('Expected indoor directions button to be removed');
       }
-      await page.click('[data-testid="route-opt-stair-fl"]');
       await page.click('[data-testid="map-rotate-btn"]');
       if (!(await page.getAttribute('[data-testid="map-rotate-btn"]', 'class'))?.includes('active')) {
         throw new Error('Expected map-rotate-btn to snap North');
@@ -291,6 +301,14 @@ async function main() {
     await page.waitForSelector('[data-testid="zoomed-out-overview-map"]');
     if ((await page.$eval('[data-testid="map-nav-target-select"]', (el) => el.value)) !== firstTargetValue) {
       throw new Error('Map target failed to persist in Overview mode');
+    }
+    // Clickable building name tag in overview -> opens card -> Directions shows turn steps
+    await page.click('[data-testid="building-tag-library"]');
+    await page.waitForSelector('[data-testid="building-nav-card"]:has-text("Library")');
+    await page.click('[data-testid="building-directions-btn"]');
+    await page.waitForSelector('[data-testid="building-directions-steps"]');
+    if ((await page.$eval('[data-testid="map-nav-target-select"]', (el) => el.value)) !== 'bldg-library') {
+      throw new Error('Clicking Library building tag Directions did not set active building target');
     }
 
     // 3. Unauthorized OAuth Reset & Operational Staff Portals (Hospitality, Food, Attendance, Gamification)
@@ -434,7 +452,8 @@ async function main() {
     await page.waitForSelector('[data-testid="kmc-campus-map"]');
     await optionalSmokeScreenshot(page, 'e2e-campus-31deg-overview.png');
 
-    await page.selectOption('[data-testid="map-nav-target-select"]', 'poi-mb-phys-hall');
+    await page.click('[data-testid="toggle-skillcenter-floors-btn"]');
+    await page.click('[data-testid="switch-indoor-main-bldg-btn"]');
     await page.waitForSelector('[data-testid="indoor-floor-banner"]:has-text("Main Building"):has-text("(G)")');
     if ((await page.locator('[data-testid="indoor-floor-selector"] button').count()) !== 1) {
       throw new Error('Expected Ground Floor Only (1 button) for Main Building');
@@ -448,8 +467,9 @@ async function main() {
 
     await page.click('[data-testid="switch-indoor-sports-aud-btn"]');
     await page.waitForSelector('[data-testid="indoor-floor-banner"]:has-text("Sports Auditorium"):has-text("(G)")');
-    await page.selectOption('[data-testid="map-nav-target-select"]', 'poi-sa-stage');
-    await page.waitForSelector('[data-testid="route-opt-main-entrance"]');
+    if ((await page.locator('[data-testid="indoor-route-here-btn"]').count()) !== 0) {
+      throw new Error('Unexpected indoor directions button on Sports Auditorium');
+    }
     await optionalSmokeScreenshot(page, 'e2e-sports-auditorium-cutaway.png');
 
     await page.goto(`${baseUrl}/admin`, { waitUntil: 'domcontentloaded' });
