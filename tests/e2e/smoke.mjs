@@ -192,6 +192,25 @@ async function main() {
     await page.click('[data-testid="sandbox-delegate-demo-btn"]');
     await page.waitForURL('**/KRITI_DEMO_ANANYA');
     await page.waitForSelector('[data-testid="delegate-experience-page"]');
+
+    // First-visit Male/Female prompt -> persists directly & 1-tap topbar switch toggles Male <-> Female
+    await page.waitForSelector('[data-testid="avatar-onboarding-modal"]');
+    await page.click('[data-testid="avatar-choice-female"]');
+    await page.waitForSelector('[data-testid="avatar-onboarding-modal"]', { state: 'detached' });
+    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Female"]');
+    if ((await page.locator('.collector-pass-frame [data-testid="avatar-switch-btn"]').count()) !== 0) {
+      throw new Error('Expected character toggle to live in navbar, NOT inside collector pass card');
+    }
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('[data-testid="delegate-experience-page"]');
+    if ((await page.locator('[data-testid="avatar-onboarding-modal"]').count()) !== 0) {
+      throw new Error('Expected onboarding Male/Female modal to stay closed after saving selection');
+    }
+    await page.click('[data-testid="avatar-switch-btn"]');
+    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Male"]');
+    await page.click('[data-testid="avatar-switch-btn"]');
+    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Female"]');
+
     await assertNoHorizontalOverflow(page, 'Delegate Card (360px)');
     await page.click('[data-testid="open-campus-map-btn"]');
     await page.waitForSelector('[data-testid="location-permission-prompt"]');
@@ -250,30 +269,51 @@ async function main() {
       throw new Error('Expected Pokeball orb to be removed');
     }
 
-    const dropdownOptions = await page.$$eval('[data-testid="map-nav-target-select"] option', (els) =>
+    if ((await page.locator('[data-testid="map-nav-target-select"]').count()) !== 0) {
+      throw new Error('Expected top building selection dropdown to be removed');
+    }
+    // Bottom-right 8 Buildings drawer -> verify compact 8-building list & Google Maps 3-state sheet
+    await page.click('[data-testid="pogo-radar-trigger-btn"]');
+    await page.waitForSelector('[data-testid="pogo-radar-drawer"]');
+    const radarItems = await page.$$eval('[data-testid="pogo-radar-drawer"] button.card', (els) =>
       els.map((el) => el.textContent?.trim() ?? '')
     );
-    if (dropdownOptions.length !== 9) {
-      throw new Error(`Expected 8 buildings + placeholder in dropdown, got: ${JSON.stringify(dropdownOptions)}`);
+    if (radarItems.length !== 8) {
+      throw new Error(`Expected 8 buildings in radar drawer, got: ${JSON.stringify(radarItems)}`);
     }
-    for (const txt of dropdownOptions) {
+    for (const txt of radarItems) {
       if (/gym|mgmss|speciality|pmssy|nursing|tb|guest|hostel|dissection|anatomy/i.test(txt)) {
-        throw new Error(`Excluded item leaked into dropdown: ${txt}`);
+        throw new Error(`Excluded item leaked into radar drawer: ${txt}`);
       }
     }
-
-    const firstTargetValue = await page.$eval(
-      '[data-testid="map-nav-target-select"] option:nth-child(2)',
-      (el) => el.getAttribute('value') ?? ''
-    );
-    await page.selectOption('[data-testid="map-nav-target-select"]', firstTargetValue);
-    const bannerText = await page.textContent('[data-testid="inapp-turn-banner"]');
-    if (!bannerText?.includes('Total:')) throw new Error(`Missing distance summary in banner: ${bannerText}`);
+    await page.click('[data-testid="radar-building-main-building"]');
+    await page.waitForSelector('[data-testid="inapp-turn-banner"]');
+    await page.waitForSelector('[data-testid="building-directions-steps"]');
+    if ((await page.locator('[data-testid="simulate-walk-step-btn"]').count()) !== 0) {
+      throw new Error('Expected Step simulator button to be removed');
+    }
+    // Google Maps 3-state sheet: Expanded -> Hide -> Minimized (preserves route!) -> Restore -> End
+    await page.click('[data-testid="toggle-directions-steps-btn"]');
+    await page.click('[data-testid="toggle-turn-collapse-btn"]');
+    if ((await page.locator('[data-testid="inapp-turn-banner"]').count()) === 0) {
+      throw new Error('Collapsing directions must keep top next-turn pill active');
+    }
+    await page.click('[data-testid="pogo-radar-trigger-btn"]');
     await page.click('[data-testid="toggle-directions-steps-btn"]');
     await page.waitForSelector('[data-testid="building-directions-steps"]');
+    await assertNoHorizontalOverflow(page, 'Directions Expanded Sheet (360px)');
     await page.click('[data-testid="toggle-directions-steps-btn"]');
     if ((await page.$$('a[href*="google.com/maps/dir"]')).length > 0) {
       throw new Error('Unexpected external Google Maps link found');
+    }
+    await page.click('[data-testid="end-route-btn"]');
+    if ((await page.locator('[data-testid="inapp-turn-banner"]').count()) !== 0) {
+      throw new Error('Expected explicit End button to clear active route');
+    }
+    // Dismissible geofence banner (X)
+    await page.click('[data-testid="dismiss-geofence-banner-btn"]');
+    if ((await page.locator('[data-testid="geofence-status-banner"]').count()) !== 0) {
+      throw new Error('Expected X button to dismiss geofence status banner');
     }
 
     // Skill Center multi-floor selector + room browser (no indoor directions) + North snap
@@ -296,20 +336,19 @@ async function main() {
     }
     await assertNoHorizontalOverflow(page, 'Indoor Floor Selector (360px)');
     await page.click('[data-testid="toggle-skillcenter-floors-btn"]');
-    await page.selectOption('[data-testid="map-nav-target-select"]', firstTargetValue);
+    await page.click('[data-testid="pogo-radar-trigger-btn"]');
+    await page.click('[data-testid="radar-building-main-building"]');
     await page.click('[data-testid="map-mode-overview-btn"]');
     await page.waitForSelector('[data-testid="zoomed-out-overview-map"]');
-    if ((await page.$eval('[data-testid="map-nav-target-select"]', (el) => el.value)) !== firstTargetValue) {
-      throw new Error('Map target failed to persist in Overview mode');
+    if ((await page.locator('[data-testid="inapp-turn-banner"]').count()) === 0) {
+      throw new Error('Active route failed to persist in Overview mode');
     }
     // Clickable building name tag in overview -> opens card -> Directions shows turn steps
     await page.click('[data-testid="building-tag-library"]');
     await page.waitForSelector('[data-testid="building-nav-card"]:has-text("Library")');
     await page.click('[data-testid="building-directions-btn"]');
     await page.waitForSelector('[data-testid="building-directions-steps"]');
-    if ((await page.$eval('[data-testid="map-nav-target-select"]', (el) => el.value)) !== 'bldg-library') {
-      throw new Error('Clicking Library building tag Directions did not set active building target');
-    }
+    await page.waitForSelector('[data-testid="route-directions-sheet"]:has-text("Library")');
 
     // 3. Unauthorized OAuth Reset & Operational Staff Portals (Hospitality, Food, Attendance, Gamification)
     await page.goto(`${baseUrl}/hospitality/login`, { waitUntil: 'domcontentloaded' });

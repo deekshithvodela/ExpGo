@@ -530,10 +530,10 @@ export function buildKakatiyaThoranamGroup(): THREE.Group {
     });
 
   const palette: ThoranamPalette = {
-    creviceStone: makeStoneMat(0x32353a, 0.92, 0.04),
-    monolithStone: makeStoneMat(0x44474d, 0.85, 0.05),
-    carvedTrim: makeStoneMat(0x5b5d58, 0.78, 0.07),
-    crownBevel: makeStoneMat(0x757268, 0.72, 0.08),
+    creviceStone: makeStoneMat(0x3a3e45, 0.90, 0.05),
+    monolithStone: makeStoneMat(0x52565e, 0.80, 0.06),
+    carvedTrim: makeStoneMat(0x6d6e67, 0.72, 0.08),
+    crownBevel: makeStoneMat(0x888376, 0.64, 0.10),
     contactShadow: textures
       ? new THREE.MeshBasicMaterial({
           map: textures.aoShadowMap,
@@ -673,7 +673,7 @@ export function buildThoranamVeinAuraGroup(stoneGroup?: THREE.Group): ThoranamVe
         const edgeMat = new THREE.LineBasicMaterial({
           color: 0xd8d1be,
           transparent: true,
-          opacity: 0.19,
+          opacity: 0.14,
           depthWrite: false,
         });
         wireframeLines = new THREE.LineSegments(mergedEdges, edgeMat);
@@ -932,6 +932,22 @@ export function buildThoranamVeinAuraGroup(stoneGroup?: THREE.Group): ThoranamVe
   };
 }
 
+export function buildThoranamMercatorMatrix(
+  lng = KALA_THORANAM_COORDS.lng,
+  lat = KALA_THORANAM_COORDS.lat,
+  bearingDeg = KALA_THORANAM_COORDS.bearingDeg
+): THREE.Matrix4 {
+  const merc = MercatorCoordinate.fromLngLat([lng, lat], 0);
+  const meterScale = merc.meterInMercatorCoordinateUnits();
+  const bearingRad = (bearingDeg * Math.PI) / 180;
+  // Negative Y scale restores right-handed winding in MapLibre Mercator (det(mFlip * model) > 0)
+  return new THREE.Matrix4()
+    .makeTranslation(merc.x, merc.y, merc.z)
+    .scale(new THREE.Vector3(meterScale, -meterScale, meterScale))
+    .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2))
+    .multiply(new THREE.Matrix4().makeRotationY(Math.PI - bearingRad));
+}
+
 /**
  * Create a MapLibre GL CustomLayerInterface that renders the lit 3D Kakatiya Kala Thoranam
  * sculpture (or drop-in `.glb` model from `public/models/kakatiya-thoranam.glb`) natively
@@ -942,13 +958,6 @@ export function createKalaThoranamCustomLayer(
   baseUrl = import.meta.env.BASE_URL ?? '/',
   initialAuraEnabled = true
 ): CustomLayerInterface {
-  const merc = MercatorCoordinate.fromLngLat(
-    [KALA_THORANAM_COORDS.lng, KALA_THORANAM_COORDS.lat],
-    0
-  );
-  const meterScale = merc.meterInMercatorCoordinateUnits();
-  const bearingRad = (KALA_THORANAM_COORDS.bearingDeg * Math.PI) / 180;
-
   let camera: THREE.Camera | null = null;
   let scene: THREE.Scene | null = null;
   let renderer: THREE.WebGLRenderer | null = null;
@@ -1010,11 +1019,7 @@ export function createKalaThoranamCustomLayer(
     scheduleNextFrame();
   };
 
-  const modelMatrix = new THREE.Matrix4()
-    .makeTranslation(merc.x, merc.y, merc.z)
-    .scale(new THREE.Vector3(meterScale, meterScale, meterScale))
-    .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2))
-    .multiply(new THREE.Matrix4().makeRotationY(bearingRad));
+  const modelMatrix = buildThoranamMercatorMatrix();
 
   return {
     id: 'kakatiya-thoranam-3d',
@@ -1028,14 +1033,16 @@ export function createKalaThoranamCustomLayer(
       camera = new THREE.Camera();
       scene = new THREE.Scene();
 
-      // Natural golden-hour directional sunlight + cool sky bounce preserving crisp stone contrast
-      const ambient = new THREE.AmbientLight(0xeef2f6, 0.52);
-      const hemi = new THREE.HemisphereLight(0xf6f8fc, 0x222428, 1.0);
-      const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.25);
-      keyLight.position.set(18, 28, -22);
-      const skyRimLight = new THREE.DirectionalLight(0xbcd0ea, 0.9);
-      skyRimLight.position.set(-20, 18, 18);
-      scene.add(ambient, hemi, keyLight, skyRimLight);
+      // Natural twilight key light + cool sky fill + crimson stone bounce from Main Gate plaza
+      const ambient = new THREE.AmbientLight(0xdce2ee, 0.55);
+      const hemi = new THREE.HemisphereLight(0xeee8df, 0x3b1f1e, 1.15);
+      const keyLight = new THREE.DirectionalLight(0xffe8cb, 2.55);
+      keyLight.position.set(16, 26, 20);
+      const skyRimLight = new THREE.DirectionalLight(0x9fb8db, 1.15);
+      skyRimLight.position.set(-20, 18, -18);
+      const crimsonBounce = new THREE.DirectionalLight(0xd84638, 0.45);
+      crimsonBounce.position.set(0, -10, 14);
+      scene.add(ambient, hemi, keyLight, skyRimLight, crimsonBounce);
 
       rootAnchor = new THREE.Group();
       const proceduralMesh = buildKakatiyaThoranamGroup();

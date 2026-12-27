@@ -281,6 +281,18 @@ export function claimStampByCode(token: string, code: string) {
   });
 }
 
+export function setPublicDelegateAvatarStyle(token: string, avatarStyle: 'male' | 'female') {
+  return callRpc<{
+    ok: boolean;
+    code: string;
+    message?: string;
+    avatar_style?: 'male' | 'female';
+  }>('set_public_delegate_avatar_style', {
+    p_token: token,
+    p_avatar_style: avatarStyle,
+  });
+}
+
 // Edge Functions
 export async function triggerDelegateSync(payload: {
   mode?: 'postgres' | 'api' | 'manual_import';

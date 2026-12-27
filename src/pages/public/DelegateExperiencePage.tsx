@@ -7,6 +7,7 @@ import {
   fetchActiveMapData,
   getPublicDelegateExperience,
   getPublicLeaderboard,
+  setPublicDelegateAvatarStyle,
 } from '../../services/platformApi';
 import { getSupabaseClient, isSandboxMode, isSupabaseConfigured } from '../../services/supabaseClient';
 import type {
@@ -44,6 +45,9 @@ export function DelegateExperiencePage() {
   const [clueFeedback, setClueFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [stampCodeInput, setStampCodeInput] = useState('');
   const [stampCodeFeedback, setStampCodeFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
+  const [avatarSaving, setAvatarSaving] = useState(false);
+  const [avatarError, setAvatarError] = useState<string | null>(null);
 
   const loadData = useCallback(async (silent = false) => {
     if (!isSupabaseConfigured && !isSandboxMode) {
@@ -135,6 +139,31 @@ export function DelegateExperiencePage() {
     }
   };
 
+  const handleSelectAvatarStyle = async (choice: 'male' | 'female') => {
+    setAvatarError(null);
+    setAvatarSaving(true);
+    try {
+      const res = await setPublicDelegateAvatarStyle(token, choice);
+      if (res.ok) {
+        setExperience((prev) =>
+          prev && prev.status === 'ACTIVE'
+            ? {
+                ...prev,
+                delegate: { ...prev.delegate, avatar_style: res.avatar_style ?? choice },
+              }
+            : prev
+        );
+        setAvatarPickerOpen(false);
+      } else {
+        setAvatarError(res.message || 'Unable to save character choice');
+      }
+    } catch (err) {
+      setAvatarError(err instanceof Error ? err.message : 'Failed to save character choice');
+    } finally {
+      setAvatarSaving(false);
+    }
+  };
+
   if (!isSupabaseConfigured && !isSandboxMode) {
     return (
       <div className="mobile-shell">
@@ -164,18 +193,47 @@ export function DelegateExperiencePage() {
             Delegate Pass
           </strong>
         </div>
-        {experience?.status === 'ACTIVE' && mapOpen && (
-          <button
-            type="button"
-            className="btn btn-primary"
-            style={{ padding: '0.26rem 0.65rem', fontSize: '0.76rem', flexShrink: 0 }}
-            onClick={() => setMapOpen(false)}
-            data-testid="topbar-toggle-map-btn"
-          >
-            <ArrowLeft size={13} />
-            Back to Card
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+          {experience?.status === 'ACTIVE' &&
+            (experience.delegate.avatar_style === 'male' ||
+              experience.delegate.avatar_style === 'female') && (
+              <button
+                type="button"
+                className="topbar-avatar-toggle"
+                disabled={avatarSaving}
+                onClick={() => {
+                  const next = experience.delegate.avatar_style === 'female' ? 'male' : 'female';
+                  void handleSelectAvatarStyle(next);
+                }}
+                title={`Switch character (Currently ${
+                  experience.delegate.avatar_style === 'female' ? 'Female' : 'Male'
+                })`}
+                aria-label={`Switch character look (currently ${
+                  experience.delegate.avatar_style === 'female' ? 'Female' : 'Male'
+                })`}
+                data-testid="avatar-switch-btn"
+              >
+                <span className={experience.delegate.avatar_style === 'male' ? 'active' : undefined}>
+                  ♂
+                </span>
+                <span className={experience.delegate.avatar_style === 'female' ? 'active' : undefined}>
+                  ♀
+                </span>
+              </button>
+            )}
+          {experience?.status === 'ACTIVE' && mapOpen && (
+            <button
+              type="button"
+              className="btn btn-primary"
+              style={{ padding: '0.26rem 0.65rem', fontSize: '0.76rem', flexShrink: 0 }}
+              onClick={() => setMapOpen(false)}
+              data-testid="topbar-toggle-map-btn"
+            >
+              <ArrowLeft size={13} />
+              Back to Card
+            </button>
+          )}
+        </div>
       </header>
 
       <main className="mobile-shell delegate-card-shell" style={{ flex: 1, width: '100%' }}>
@@ -216,6 +274,7 @@ export function DelegateExperiencePage() {
               locations={mapLocations}
               delegatePoints={experience.total_points}
               delegateLabel={experience.delegate.full_name}
+              avatarVariant={resolveDelegateCardVariant(experience.delegate)}
               fullScreen={true}
               onCloseMap={() => setMapOpen(false)}
             />
@@ -225,6 +284,10 @@ export function DelegateExperiencePage() {
         {!loading && experience && experience.status === 'ACTIVE' && !mapOpen && (() => {
           const cardVariant = resolveDelegateCardVariant(experience.delegate);
           const cardMeta = parseDelegateCardFields(experience.delegate);
+          const needsAvatarChoice =
+            experience.delegate.avatar_style !== 'male' &&
+            experience.delegate.avatar_style !== 'female';
+          const showAvatarModal = needsAvatarChoice || avatarPickerOpen;
 
           const registeredNames = new Set(
             experience.delegate.registered_events.map((re) =>
@@ -357,12 +420,100 @@ export function DelegateExperiencePage() {
                       <span>&#10022;</span>
                       <span>DELEGATE CLASS</span>
                       <strong>ACTIVE</strong>
-                      <span>&#10022;</span>
                     </div>
                   </div>
                 </div>
                 <span className="collector-bottom-gem" aria-hidden="true" />
               </div>
+
+              {showAvatarModal && (
+                <div
+                  className="avatar-onboarding-backdrop"
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label="Choose Delegate Character"
+                  data-testid="avatar-onboarding-modal"
+                >
+                  <div className="avatar-onboarding-modal">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                      <div>
+                        <span className="badge badge-crimson" style={{ fontSize: '0.64rem' }}>
+                          DELEGATE LOOK
+                        </span>
+                        <h2 style={{ margin: '0.4rem 0 0.15rem', fontSize: '1.05rem', color: '#f7f1e3' }}>
+                          Choose Your Character
+                        </h2>
+                        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                          Used for your KRITI Collector Pass and your 3D campus navigator.
+                        </p>
+                      </div>
+                      {!needsAvatarChoice && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ padding: '0.2rem 0.45rem', fontSize: '0.72rem' }}
+                          onClick={() => setAvatarPickerOpen(false)}
+                          data-testid="avatar-modal-cancel-btn"
+                        >
+                          Cancel
+                        </button>
+                      )}
+                    </div>
+
+                    {avatarError && (
+                      <div className="alert-banner alert-error" style={{ fontSize: '0.76rem' }}>
+                        {avatarError}
+                      </div>
+                    )}
+
+                    <div className="avatar-choice-grid">
+                      <button
+                        type="button"
+                        disabled={avatarSaving}
+                        className={`avatar-choice-card ${
+                          experience.delegate.avatar_style === 'male' ? 'active' : ''
+                        }`}
+                        onClick={() => handleSelectAvatarStyle('male')}
+                        data-testid="avatar-choice-male"
+                      >
+                        <img
+                          src={`${import.meta.env.BASE_URL}cards/hero-male.webp`}
+                          alt="Male Lab-Coat Collector"
+                          className="avatar-choice-thumb"
+                        />
+                        <div>
+                          <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>Male</div>
+                          <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                            Lab Coat &amp; Trousers
+                          </div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={avatarSaving}
+                        className={`avatar-choice-card ${
+                          experience.delegate.avatar_style === 'female' ? 'active' : ''
+                        }`}
+                        onClick={() => handleSelectAvatarStyle('female')}
+                        data-testid="avatar-choice-female"
+                      >
+                        <img
+                          src={`${import.meta.env.BASE_URL}cards/hero-female.webp`}
+                          alt="Female Lab-Coat Collector"
+                          className="avatar-choice-thumb"
+                        />
+                        <div>
+                          <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>Female</div>
+                          <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
+                            Lab Coat &amp; Skirt
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <button
                 type="button"

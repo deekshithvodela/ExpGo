@@ -19,6 +19,7 @@ describe('Supabase SQL Migrations Static Integrity', () => {
       '0008_day_attendance_gamification_oauth.sql',
       '0009_stamp_claim_codes.sql',
       '0010_visible_stamp_codes_and_hardening.sql',
+      '0011_delegate_avatar_style_rpc.sql',
     ]);
   });
 

@@ -18,12 +18,22 @@ import {
   KMC_VISUAL_CAMPUS_POLYGON,
 } from '../../src/data/kmcCampusGeoJson';
 import { isInsideKmcCampus, isInsideVisualKmcCampus } from '../../src/hooks/useCampusNavigation';
+import { Matrix4 } from 'three';
 import {
   KALA_THORANAM_COORDS,
   KMC_CAMPUS_OVERVIEW_BOUNDS,
   buildKakatiyaThoranamGroup,
+  buildThoranamMercatorMatrix,
   buildThoranamVeinAuraGroup,
 } from '../../src/utils/thoranam3dLayer';
+import {
+  HOVERBOARD_ENTER_SPEED_MPS,
+  HOVERBOARD_EXIT_SPEED_MPS,
+  buildAvatarMercatorMatrix,
+  buildDelegateAvatarGroup,
+  headingDegToLocalYawRad,
+  resolveLocomotionMode,
+} from '../../src/utils/delegateAvatar3dLayer';
 
 describe('KMC Campus GeoJSON & Landmark Integrity', () => {
   it('enforces clean campus polygons, required landmarks, and boundary exclusion in one pass', () => {
@@ -201,6 +211,78 @@ describe('KMC Campus GeoJSON & Landmark Integrity', () => {
     expect(KMC_CLICKABLE_BUILDING_TAGS.length).toBe(
       KMC_BUILDING_LABELS_GEOJSON.features.length - 3
     );
+  });
+
+  it('enforces right-handed WebGL winding, compass yaw orientation, vein tether, and hoverboard hysteresis', () => {
+    const mFlip = new Matrix4().makeScale(1, -1, 1);
+    const thoranamM = buildThoranamMercatorMatrix();
+    const avatarM = buildAvatarMercatorMatrix(79.58867, 17.99742, 0);
+    expect(mFlip.clone().multiply(thoranamM).determinant()).toBeGreaterThan(0);
+    expect(mFlip.clone().multiply(avatarM).determinant()).toBeGreaterThan(0);
+
+    // Compass heading mapping: 0° = North (0,-1), 90° = East (+1,0), 180° = South (0,+1), 270° = West (-1,0)
+    const unitCheck = new Matrix4()
+      .makeScale(1, -1, 1)
+      .multiply(new Matrix4().makeRotationX(Math.PI / 2));
+    for (const [headingDeg, exEast, exSouth] of [
+      [0, 0, -1],
+      [90, 1, 0],
+      [180, 0, 1],
+      [270, -1, 0],
+    ] as const) {
+      const m = unitCheck.clone().multiply(new Matrix4().makeRotationY(headingDegToLocalYawRad(headingDeg)));
+      const fwd = new Vector3(0, 0, 1).applyMatrix4(m);
+      expect(fwd.x).toBeCloseTo(exEast, 4);
+      expect(fwd.y).toBeCloseTo(exSouth, 4);
+    }
+    // Facing North (0°), right hand (-X local) must map to East (+X screen-right in TPP behind view)
+    const northM = unitCheck.clone().multiply(new Matrix4().makeRotationY(headingDegToLocalYawRad(0)));
+    const rightHand = new Vector3(-1, 0, 0).applyMatrix4(northM);
+    expect(rightHand.x).toBeCloseTo(1, 4);
+
+    // Speed state machine & hoverboard hysteresis
+    expect(resolveLocomotionMode('idle', 0)).toBe('idle');
+    expect(resolveLocomotionMode('idle', 1.4)).toBe('walk');
+    expect(resolveLocomotionMode('walk', 3.4)).toBe('jog');
+    expect(resolveLocomotionMode('jog', HOVERBOARD_ENTER_SPEED_MPS)).toBe('hoverboard');
+    expect(resolveLocomotionMode('hoverboard', HOVERBOARD_EXIT_SPEED_MPS + 0.1)).toBe('hoverboard');
+    expect(resolveLocomotionMode('hoverboard', HOVERBOARD_EXIT_SPEED_MPS - 0.2)).toBe('jog');
+
+    const maleRig = buildDelegateAvatarGroup('male');
+    const femaleRig = buildDelegateAvatarGroup('female');
+    expect(maleRig.root.name).toBe('delegate-avatar-male');
+    expect(femaleRig.root.name).toBe('delegate-avatar-female');
+
+    for (const rig of [maleRig, femaleRig]) {
+      expect(rig.root.getObjectByName('faceless-doll-head-sphere')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-coat-belt')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-stethoscope')).toBeDefined();
+      expect(rig.root.getObjectByName('rightHandGrip')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-held-vein-core')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-held-vein-aura')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-hoverboard-group')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-hoverboard-deck')).toBeDefined();
+      expect(rig.root.getObjectByName('avatar-hoverboard-thrusters')).toBeDefined();
+      expect(rig.hoverboardGroup.visible).toBe(false);
+    }
+
+    expect(maleRig.root.getObjectByName('avatar-female-skirt')).toBeUndefined();
+    expect(maleRig.root.getObjectByName('avatar-female-long-hair')).toBeUndefined();
+    expect(femaleRig.root.getObjectByName('avatar-female-skirt')).toBeDefined();
+    expect(femaleRig.root.getObjectByName('avatar-female-long-hair')).toBeDefined();
+
+    // Activate hoverboard mode cleanly and confirm board + glow pool appear
+    maleRig.setHoverboardBlend(1, 0.5);
+    expect(maleRig.hoverboardGroup.visible).toBe(true);
+    expect(maleRig.hoverboardGlowPool.visible).toBe(true);
+
+    // Body height stays cleanly scaled (~3.6-4.2m ≈ 42-48% of Kala Thoranam)
+    maleRig.setHoverboardBlend(0, 0);
+    const maleBodyBounds = new Box3().setFromObject(maleRig.bodyPivot);
+    const maleDims = new Vector3();
+    maleBodyBounds.getSize(maleDims);
+    expect(maleDims.y).toBeGreaterThan(3.2);
+    expect(maleDims.y).toBeLessThan(4.6);
   });
 });
 

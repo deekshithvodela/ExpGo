@@ -220,3 +220,64 @@ export function computeInAppCampusRoute(
   };
 }
 
+export interface RoadSnapResult {
+  lat: number;
+  lng: number;
+  distanceMeters: number;
+  snapped: boolean;
+  roadBearingDeg: number;
+}
+
+/**
+ * Project any coordinate onto the closest connected campus road segment within `maxSnapMeters`
+ * so slight smartphone GPS drift stays neatly centered on walkable KMC roads.
+ */
+export function projectPointToNearestRoadSegment(
+  pt: { lat: number; lng: number },
+  maxSnapMeters = 14
+): RoadSnapResult {
+  const nodeMap = new Map(KMC_ROAD_NODES.map((n) => [n.id, n]));
+  const mPerDegLat = 111320;
+  const mPerDegLng = Math.max(1000, 111320 * Math.cos((pt.lat * Math.PI) / 180));
+
+  let bestDist = Infinity;
+  let bestLat = pt.lat;
+  let bestLng = pt.lng;
+  let bestBearing = 0;
+
+  for (const [aId, bId] of KMC_ROAD_EDGES) {
+    const a = nodeMap.get(aId);
+    const b = nodeMap.get(bId);
+    if (!a || !b) continue;
+
+    const ax = (a.lng - pt.lng) * mPerDegLng;
+    const ay = (a.lat - pt.lat) * mPerDegLat;
+    const bx = (b.lng - pt.lng) * mPerDegLng;
+    const by = (b.lat - pt.lat) * mPerDegLat;
+    const dx = bx - ax;
+    const dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+
+    const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq)) : 0;
+    const px = ax + dx * t;
+    const py = ay + dy * t;
+    const dist = Math.hypot(px, py);
+
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestLat = pt.lat + py / mPerDegLat;
+      bestLng = pt.lng + px / mPerDegLng;
+      bestBearing = bearingDegrees(a, b);
+    }
+  }
+
+  const snapped = bestDist <= maxSnapMeters;
+  return {
+    lat: snapped ? bestLat : pt.lat,
+    lng: snapped ? bestLng : pt.lng,
+    distanceMeters: bestDist,
+    snapped,
+    roadBearingDeg: bestBearing,
+  };
+}
+

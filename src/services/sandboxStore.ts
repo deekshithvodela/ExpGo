@@ -1745,6 +1745,29 @@ export async function sandboxRpc(fnName: string, params: Record<string, unknown>
       };
     }
 
+    case 'set_public_delegate_avatar_style': {
+      const token = String(params.p_token ?? '').trim();
+      const style = String(params.p_avatar_style ?? '').trim().toLowerCase();
+      if (style !== 'male' && style !== 'female') {
+        return {
+          ok: false,
+          code: 'INVALID_AVATAR_STYLE',
+          message: 'Choose male or female character style',
+        };
+      }
+      const card = state.qr_cards.find((c) => c.token === token && c.status === 'active' && c.delegate_id);
+      if (!card || !card.delegate_id) {
+        return { ok: false, code: 'CARD_INVALID', message: 'Active delegate card required' };
+      }
+      const del = state.delegates.find((d) => d.id === card.delegate_id);
+      if (!del) {
+        return { ok: false, code: 'CARD_INVALID', message: 'Delegate record not found' };
+      }
+      del.avatar_style = style;
+      saveSandboxState(state);
+      return { ok: true, code: 'UPDATED', avatar_style: style };
+    }
+
     default:
       throw new Error(`Unsupported sandbox RPC: ${fnName}`);
   }

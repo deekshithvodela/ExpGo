@@ -33,6 +33,7 @@ export interface RawGpsSample {
   lat: number;
   lng: number;
   acc?: number;
+  speed?: number | null;
   quality?: GpsQuality;
   updatedAt?: number;
 }
@@ -61,9 +62,9 @@ export interface DelegatePosition {
     | 'gps_off_campus_preview'
     | 'gps_coarse_approximate'
     | 'manual_anchor'
-    | 'campus_gate_fallback'
-    | 'simulated_walk';
+    | 'campus_gate_fallback';
   accuracyMeters?: number;
+  speedMps?: number | null;
 }
 
 export interface ManualAnchorPos {
@@ -110,19 +111,11 @@ export function formatCardinalHeading(deg: number): string {
 
 export function classifyGpsPosition(
   rawGps: RawGpsSample | null,
-  simulatedPos: { lat: number; lng: number } | null,
   campusAnchor: { lat: number; lng: number },
   campusGateFallback: { lat: number; lng: number },
   allowCoarseFallback = false,
   manualAnchorPos: ManualAnchorPos | null = null
 ): DelegatePosition {
-  if (simulatedPos) {
-    return {
-      lat: simulatedPos.lat,
-      lng: simulatedPos.lng,
-      source: 'simulated_walk',
-    };
-  }
   if (manualAnchorPos) {
     if (!isInsideKmcCampus(manualAnchorPos.lat, manualAnchorPos.lng)) {
       return {
@@ -179,6 +172,7 @@ export function classifyGpsPosition(
         lng: rawGps.lng,
         source: 'gps_adjacent_outside',
         accuracyMeters: rawGps.acc,
+        speedMps: rawGps.speed ?? null,
       };
     }
     return {
@@ -193,6 +187,7 @@ export function classifyGpsPosition(
     lng: rawGps.lng,
     source: 'gps_on_campus',
     accuracyMeters: rawGps.acc,
+    speedMps: rawGps.speed ?? null,
   };
 }
 
@@ -204,14 +199,18 @@ export function classifyGpsPosition(
  */
 export function filterGpsSample(
   prev: RawGpsSample | null,
-  next: { lat: number; lng: number; acc?: number; updatedAt?: number }
+  next: { lat: number; lng: number; acc?: number; speed?: number | null; updatedAt?: number }
 ): RawGpsSample {
   const isWeak = typeof next.acc === 'number' && next.acc > 25;
   const quality: GpsQuality = isWeak ? 'weak' : typeof next.acc === 'number' ? 'good' : 'unknown';
   const updatedAt = next.updatedAt ?? Date.now();
+  const speed =
+    typeof next.speed === 'number' && Number.isFinite(next.speed) && next.speed >= 0
+      ? next.speed
+      : null;
 
   if (!prev) {
-    return { lat: next.lat, lng: next.lng, acc: next.acc, quality, updatedAt };
+    return { lat: next.lat, lng: next.lng, acc: next.acc, speed, quality, updatedAt };
   }
 
   const prevHasUsableGnss = typeof prev.acc !== 'number' || prev.acc <= 120;
@@ -245,16 +244,24 @@ export function filterGpsSample(
       lat: prev.lat,
       lng: prev.lng,
       acc: next.acc,
+      speed: prev.speed ?? speed,
       quality: 'weak',
       updatedAt: prev.updatedAt ?? updatedAt,
     };
   }
 
+  const resolvedSpeed =
+    speed !== null
+      ? speed
+      : elapsedMs >= 250 && elapsedMs <= 10000 && !isWeak
+        ? jumpMeters / (elapsedMs / 1000)
+        : 0;
+
   if (!isWeak && jumpMeters < 3) {
-    return { lat: prev.lat, lng: prev.lng, acc: next.acc, quality, updatedAt };
+    return { lat: prev.lat, lng: prev.lng, acc: next.acc, speed: resolvedSpeed, quality, updatedAt };
   }
 
-  return { lat: next.lat, lng: next.lng, acc: next.acc, quality, updatedAt };
+  return { lat: next.lat, lng: next.lng, acc: next.acc, speed: resolvedSpeed, quality, updatedAt };
 }
 
 export function projectLatLngToPercent(
@@ -338,8 +345,6 @@ export function useCampusNavigation(locations: MapLocation[]) {
   const [activeIndoorFloor, setActiveIndoorFloor] = useState<IndoorFloorId | null>(null);
   const [rawGps, setRawGps] = useState<RawGpsSample | null>(null);
   const rawGpsRef = useRef<RawGpsSample | null>(null);
-  const [simulatedPos, setSimulatedPos] = useState<{ lat: number; lng: number } | null>(null);
-  const [simulatedHeadingDeg, setSimulatedHeadingDeg] = useState<number | null>(null);
   const [manualAnchorPos, setManualAnchorPos] = useState<ManualAnchorPos | null>(null);
   const [gpsFixMethod, setGpsFixMethod] = useState<'gnss' | 'fused' | null>(null);
   const [gpsAcquiringSeconds, setGpsAcquiringSeconds] = useState<number>(0);
@@ -512,6 +517,10 @@ export function useCampusNavigation(locations: MapLocation[]) {
         lat: pos.coords.latitude,
         lng: pos.coords.longitude,
         acc: pos.coords.accuracy,
+        speed:
+          typeof pos.coords.speed === 'number' && Number.isFinite(pos.coords.speed) && pos.coords.speed >= 0
+            ? pos.coords.speed
+            : null,
         updatedAt: Date.now(),
       };
 
@@ -556,8 +565,6 @@ export function useCampusNavigation(locations: MapLocation[]) {
   );
 
   const refreshGps = useCallback(() => {
-    setSimulatedPos(null);
-    setSimulatedHeadingDeg(null);
     setManualAnchorPos(null);
     setGpsAcquiringSeconds(0);
     setGpsError(null);
@@ -667,7 +674,6 @@ export function useCampusNavigation(locations: MapLocation[]) {
     if (
       rawGps ||
       manualAnchorPos ||
-      simulatedPos ||
       gpsPermissionState === 'denied' ||
       gpsPermissionState === 'unsupported'
     ) {
@@ -677,11 +683,9 @@ export function useCampusNavigation(locations: MapLocation[]) {
       setGpsAcquiringSeconds((s) => s + 1);
     }, 1000);
     return () => clearInterval(timer);
-  }, [rawGps, manualAnchorPos, simulatedPos, gpsPermissionState]);
+  }, [rawGps, manualAnchorPos, gpsPermissionState]);
 
   const setManualCampusAnchor = useCallback((anchor: ManualAnchorPos | null) => {
-    setSimulatedPos(null);
-    setSimulatedHeadingDeg(null);
     setManualAnchorPos(anchor);
   }, []);
 
@@ -689,13 +693,12 @@ export function useCampusNavigation(locations: MapLocation[]) {
     () =>
       classifyGpsPosition(
         rawGps,
-        simulatedPos,
         campusAnchor,
         campusGateFallback,
         allowCoarseFallback,
         manualAnchorPos
       ),
-    [rawGps, simulatedPos, campusAnchor, campusGateFallback, allowCoarseFallback, manualAnchorPos]
+    [rawGps, campusAnchor, campusGateFallback, allowCoarseFallback, manualAnchorPos]
   );
 
   const offCampusDistanceKm = useMemo(() => {
@@ -756,24 +759,6 @@ export function useCampusNavigation(locations: MapLocation[]) {
     };
   }, [activeTarget, inAppRoute]);
 
-  const stepWalkAlongRoute = useCallback(() => {
-    const path = inAppRoute && inAppRoute.path.length >= 2 ? inAppRoute.path : null;
-    if (!path || path.length < 2) return;
-    const nextNode = path[1];
-    const curr = path[0];
-    setSimulatedHeadingDeg(Math.round(bearingDegrees(curr, nextNode)));
-    const dist = haversineMeters(curr, nextNode);
-    if (dist <= 28) {
-      setSimulatedPos({ lat: nextNode.lat, lng: nextNode.lng });
-    } else {
-      const ratio = 25 / dist;
-      setSimulatedPos({
-        lat: curr.lat + (nextNode.lat - curr.lat) * ratio,
-        lng: curr.lng + (nextNode.lng - curr.lng) * ratio,
-      });
-    }
-  }, [inAppRoute, hybridIndoorRoute, activeIndoorFloor]);
-
   const projectToOverview = useCallback(
     (lat: number, lng: number) => projectLatLngToPercent(lat, lng, bounds),
     [bounds]
@@ -785,9 +770,6 @@ export function useCampusNavigation(locations: MapLocation[]) {
   );
 
   const userHeadingDeg = useMemo(() => {
-    if (simulatedPos && simulatedHeadingDeg !== null) {
-      return Math.round(normalizeDegrees(simulatedHeadingDeg));
-    }
     if (compassHeadingDeg !== null) {
       return Math.round(normalizeDegrees(compassHeadingDeg));
     }
@@ -795,9 +777,9 @@ export function useCampusNavigation(locations: MapLocation[]) {
       return Math.round(normalizeDegrees(courseHeadingDeg));
     }
     return null;
-  }, [simulatedPos, simulatedHeadingDeg, compassHeadingDeg, courseHeadingDeg]);
+  }, [compassHeadingDeg, courseHeadingDeg]);
 
-  const gpsQuality: GpsQuality = simulatedPos ? 'good' : rawGps?.quality ?? 'unknown';
+  const gpsQuality: GpsQuality = rawGps?.quality ?? 'unknown';
   const isArrived = Boolean(activeTarget && navMetrics && navMetrics.meters <= 15);
 
   return {
@@ -833,7 +815,6 @@ export function useCampusNavigation(locations: MapLocation[]) {
     inAppRoute,
     navigationBlockedReason,
     navMetrics,
-    stepWalkAlongRoute,
     campusAnchor,
     bounds,
     projectToOverview,

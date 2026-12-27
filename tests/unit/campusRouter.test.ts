@@ -14,6 +14,7 @@ import {
   computeInAppCampusRoute,
   computeSafeInAppCampusRoute,
   isNavigableCampusOrigin,
+  projectPointToNearestRoadSegment,
 } from '../../src/utils/campusRouter';
 
 describe('Outdoor KMC Campus Router', () => {
@@ -123,20 +124,20 @@ describe('GPS Noise Filter, Classification & Compass Heading', () => {
     const anchor = { lat: 18.0008, lng: 79.5907 };
     const gate = { lat: 17.99742, lng: 79.58867 };
 
-    expect(classifyGpsPosition({ lat: 18.0005, lng: 79.5906, acc: 2000 }, null, anchor, gate, false).source).toBe(
+    expect(classifyGpsPosition({ lat: 18.0005, lng: 79.5906, acc: 2000 }, anchor, gate, false).source).toBe(
       'gps_coarse_approximate'
     );
-    expect(classifyGpsPosition({ lat: 18.0005, lng: 79.5906, acc: 2000 }, null, anchor, gate, true).source).toBe(
+    expect(classifyGpsPosition({ lat: 18.0005, lng: 79.5906, acc: 2000 }, anchor, gate, true).source).toBe(
       'gps_coarse_approximate'
     );
-    expect(classifyGpsPosition({ lat: 17.385, lng: 78.4867, acc: 2000 }, null, anchor, gate, true).source).toBe(
+    expect(classifyGpsPosition({ lat: 17.385, lng: 78.4867, acc: 2000 }, anchor, gate, true).source).toBe(
       'gps_off_campus_preview'
     );
-    expect(classifyGpsPosition({ lat: 17.9981, lng: 79.5884, acc: 10 }, null, anchor, gate, false).source).toBe(
+    expect(classifyGpsPosition({ lat: 17.9981, lng: 79.5884, acc: 10 }, anchor, gate, false).source).toBe(
       'gps_adjacent_outside'
     );
 
-    const manual = classifyGpsPosition(null, null, anchor, gate, false, {
+    const manual = classifyGpsPosition(null, anchor, gate, false, {
       lat: 18.00222,
       lng: 79.59153,
       label: 'Kakatiya Auditorium',
@@ -152,5 +153,16 @@ describe('GPS Noise Filter, Classification & Compass Heading', () => {
     expect(extractCompassHeading({ alpha: 270, absolute: true }, 90)).toBe(180);
     expect(extractCompassHeading({ alpha: 270, absolute: false }, 0)).toBeNull();
     expect(extractCompassHeading({ webkitCompassHeading: 135 }, 0)).toBe(135);
+  });
+
+  it('snaps near-road GPS points onto the closest campus road segment', () => {
+    const offRoadGate = { lat: 17.99742, lng: 79.58870 };
+    const snap = projectPointToNearestRoadSegment(offRoadGate, 20);
+    expect(snap.snapped).toBe(true);
+    expect(snap.distanceMeters).toBeLessThan(15);
+    expect(Number.isFinite(snap.roadBearingDeg)).toBe(true);
+
+    const farOutside = projectPointToNearestRoadSegment({ lat: 17.95, lng: 79.55 }, 14);
+    expect(farOutside.snapped).toBe(false);
   });
 });
