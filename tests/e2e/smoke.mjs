@@ -146,6 +146,36 @@ async function main() {
     const hasWebglStage = (await page.locator('[data-testid="pogo-webgl-stage"]').count()) > 0;
     if (hasWebglStage) {
       await page.waitForSelector('[data-testid="avatar-heading-cone"][data-heading="90"]');
+      const stageBearingBefore = await page.getAttribute('[data-testid="pogo-webgl-stage"]', 'data-bearing');
+      // Dispatch rapid upright gyro updates — character cone must rotate while map bearing stays locked
+      await page.evaluate(async () => {
+        const send = (alpha, beta, gamma) => {
+          const ev = new Event('deviceorientationabsolute');
+          Object.defineProperty(ev, 'alpha', { value: alpha });
+          Object.defineProperty(ev, 'beta', { value: beta });
+          Object.defineProperty(ev, 'gamma', { value: gamma });
+          Object.defineProperty(ev, 'absolute', { value: true });
+          window.dispatchEvent(ev);
+        };
+        send(180, 82, 3);
+        await new Promise((r) => setTimeout(r, 120));
+        send(90, 88, 5);
+        await new Promise((r) => setTimeout(r, 120));
+        send(90, 88, 5);
+      });
+      await page.waitForTimeout(450);
+      const coneHeadingAfter = Number(
+        await page.getAttribute('[data-testid="avatar-heading-cone"]', 'data-heading')
+      );
+      const stageBearingAfter = await page.getAttribute('[data-testid="pogo-webgl-stage"]', 'data-bearing');
+      if (coneHeadingAfter === 90) {
+        throw new Error(`Expected character heading cone to turn away from 90° under gyro events; got ${coneHeadingAfter}`);
+      }
+      if (!stageBearingBefore || stageBearingBefore !== stageBearingAfter) {
+        throw new Error(
+          `Expected map bearing to stay locked during gyro events; before=${stageBearingBefore}, after=${stageBearingAfter}`
+        );
+      }
     }
 
     // Walk Mode: auto-clearing label, single unified scroll sheet, minimize -> expand, sample locations
@@ -332,6 +362,7 @@ async function main() {
       if (!(await page.getAttribute('[data-testid="map-rotate-btn"]', 'class'))?.includes('active')) {
         throw new Error('Expected map-rotate-btn to snap North');
       }
+      await page.waitForSelector('[data-testid="pogo-webgl-stage"][data-bearing="0"]');
       await page.click('[data-testid="close-indoor-inspector-btn"]');
     }
     await assertNoHorizontalOverflow(page, 'Indoor Floor Selector (360px)');

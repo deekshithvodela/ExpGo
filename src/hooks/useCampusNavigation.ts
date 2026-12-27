@@ -85,8 +85,18 @@ export function smoothHeadingDegrees(prev: number | null, next: number, alpha = 
   return normalizeDegrees(current + delta * alpha);
 }
 
+const COMPASS_THROTTLE_MS = 80;
+const COMPASS_DEADBAND_DEG = 3;
+const COMPASS_SMOOTH_ALPHA = 0.25;
+
 export function extractCompassHeading(
-  ev: { alpha?: number | null; absolute?: boolean; webkitCompassHeading?: number | null },
+  ev: {
+    alpha?: number | null;
+    beta?: number | null;
+    gamma?: number | null;
+    absolute?: boolean;
+    webkitCompassHeading?: number | null;
+  },
   screenAngle = 0
 ): number | null {
   if (
@@ -97,6 +107,32 @@ export function extractCompassHeading(
     return normalizeDegrees(ev.webkitCompassHeading);
   }
   if (ev.absolute === true && typeof ev.alpha === 'number' && Number.isFinite(ev.alpha)) {
+    const hasTilt =
+      typeof ev.beta === 'number' &&
+      Number.isFinite(ev.beta) &&
+      typeof ev.gamma === 'number' &&
+      Number.isFinite(ev.gamma);
+    if (hasTilt) {
+      const degToRad = Math.PI / 180;
+      const alpha = ev.alpha * degToRad;
+      const beta = ev.beta! * degToRad;
+      const gamma = ev.gamma! * degToRad;
+      const cA = Math.cos(alpha);
+      const sA = Math.sin(alpha);
+      const cB = Math.cos(beta);
+      const sB = Math.sin(beta);
+      const cG = Math.cos(gamma);
+      const sG = Math.sin(gamma);
+
+      // Upright (|beta| >= 45°): project rear-facing (-Z) vector to avoid beta≈90° Euler singularity.
+      // Flat (|beta| < 45°): project screen-top (+Y) vector, matching 360 - alpha when level.
+      const vx = Math.abs(ev.beta!) >= 45 ? -cA * sG - sA * sB * cG : -sA * cB;
+      const vy = Math.abs(ev.beta!) >= 45 ? -sA * sG + cA * sB * cG : cA * cB;
+      if (Math.hypot(vx, vy) > 1e-4) {
+        const heading = Math.atan2(vx, vy) * (180 / Math.PI);
+        return normalizeDegrees(heading + screenAngle);
+      }
+    }
     return normalizeDegrees(360 - ev.alpha + screenAngle);
   }
   return null;
@@ -371,6 +407,8 @@ export function useCampusNavigation(locations: MapLocation[]) {
   const [compassHeadingDeg, setCompassHeadingDeg] = useState<number | null>(null);
   const [courseHeadingDeg, setCourseHeadingDeg] = useState<number | null>(null);
   const lastCompassAtRef = useRef<number>(0);
+  const lastCompassHeadingRef = useRef<number | null>(null);
+  const seenAbsoluteEventRef = useRef<boolean>(false);
   const prevCourseSampleRef = useRef<{ lat: number; lng: number } | null>(null);
 
   const campusAnchor = useMemo(() => {
@@ -478,6 +516,11 @@ export function useCampusNavigation(locations: MapLocation[]) {
     if (typeof window === 'undefined' || compassPermissionState !== 'granted') return;
 
     const handleOrientation = (rawEvent: Event) => {
+      if (rawEvent.type === 'deviceorientationabsolute') {
+        seenAbsoluteEventRef.current = true;
+      } else if (seenAbsoluteEventRef.current) {
+        return;
+      }
       const ev = rawEvent as DeviceOrientationEvent & { webkitCompassHeading?: number };
       const screenAngle =
         typeof window.screen?.orientation?.angle === 'number'
@@ -488,14 +531,29 @@ export function useCampusNavigation(locations: MapLocation[]) {
       const deg = extractCompassHeading(
         {
           alpha: ev.alpha,
+          beta: ev.beta,
+          gamma: ev.gamma,
           absolute: ev.absolute || rawEvent.type === 'deviceorientationabsolute',
           webkitCompassHeading: ev.webkitCompassHeading,
         },
         screenAngle
       );
       if (deg === null) return;
-      lastCompassAtRef.current = Date.now();
-      setCompassHeadingDeg((prev) => smoothHeadingDegrees(prev, deg, 0.35));
+      const now = Date.now();
+      if (lastCompassAtRef.current !== 0 && now - lastCompassAtRef.current < COMPASS_THROTTLE_MS) {
+        return;
+      }
+      const prev = lastCompassHeadingRef.current;
+      if (prev !== null) {
+        const delta = ((normalizeDegrees(deg) - normalizeDegrees(prev) + 540) % 360) - 180;
+        if (Math.abs(delta) < COMPASS_DEADBAND_DEG) {
+          return;
+        }
+      }
+      const smoothed = smoothHeadingDegrees(prev, deg, COMPASS_SMOOTH_ALPHA);
+      lastCompassAtRef.current = now;
+      lastCompassHeadingRef.current = smoothed;
+      setCompassHeadingDeg(smoothed);
     };
 
     window.addEventListener('deviceorientationabsolute', handleOrientation);

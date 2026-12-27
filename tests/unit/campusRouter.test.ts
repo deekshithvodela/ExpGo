@@ -155,6 +155,22 @@ describe('GPS Noise Filter, Classification & Compass Heading', () => {
     expect(extractCompassHeading({ webkitCompassHeading: 135 }, 0)).toBe(135);
   });
 
+  it('tilt-compensates upright phone compass readings without gimbal spikes', () => {
+    // Upright facing East (beta = 85°, gamma = 0°) matches flat 90°
+    const uprightEast = extractCompassHeading({ alpha: 270, beta: 85, gamma: 0, absolute: true }, 0);
+    expect(uprightEast).not.toBeNull();
+    expect(uprightEast!).toBeCloseTo(90, 1);
+
+    // Upright exactly vertical (beta = 90°) facing North with slight sideways roll stays smooth
+    const uprightNorth = extractCompassHeading({ alpha: 0, beta: 90, gamma: 0, absolute: true }, 0);
+    const uprightRolled = extractCompassHeading({ alpha: 0, beta: 90, gamma: 15, absolute: true }, 0);
+    expect(uprightNorth!).toBeCloseTo(0, 1);
+    expect(uprightRolled!).toBeCloseTo(345, 1);
+
+    // Missing beta/gamma falls back cleanly to flat 360 - alpha + screenAngle
+    expect(extractCompassHeading({ alpha: 180, beta: null, gamma: null, absolute: true }, 0)).toBe(180);
+  });
+
   it('snaps near-road GPS points onto the closest campus road segment', () => {
     const offRoadGate = { lat: 17.99742, lng: 79.58870 };
     const snap = projectPointToNearestRoadSegment(offRoadGate, 20);

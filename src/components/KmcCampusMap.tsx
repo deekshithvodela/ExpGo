@@ -1358,7 +1358,13 @@ function MapLibre3DStage({
           });
         }
       }
+
+      const roundedBearing = String(Math.round(map.getBearing()));
+      if (el.dataset.bearing !== roundedBearing) {
+        el.dataset.bearing = roundedBearing;
+      }
     };
+    el.dataset.bearing = String(Math.round(map.getBearing()));
     syncMarkerAltitudesRef.current = syncMarkerAltitudes;
     map.on('move', syncMarkerAltitudes);
 
@@ -1536,11 +1542,10 @@ function MapLibre3DStage({
     map.easeTo({
       center: [followPos.lng, followPos.lat],
       padding: pad,
-      ...(movedWhileFollowing && !pickerMode ? { bearing: headingDeg } : {}),
       ...(isHighSpeed && !pickerMode ? { zoom: Math.min(map.getZoom(), 19.0) } : {}),
       duration: targetChanged || recenterTriggered ? 420 : 300,
     });
-  }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, delegateSpeedMps, followUser, headingDeg, overview2dMode, pickerMode]);
+  }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, delegateSpeedMps, followUser, overview2dMode, pickerMode]);
 
   // Sync In-App Walking Route & Survey Walk Polyline
   useEffect(() => {
@@ -3157,14 +3162,8 @@ export function KmcCampusMap({
     setGoogleSteps(null);
   }, [activeTarget?.id]);
 
-  const effectiveHeading =
-    manualHeading !== null
-      ? manualHeading
-      : viewMode === 'pokemon_nav' && userHeadingDeg !== null
-        ? Math.round(userHeadingDeg)
-        : viewMode === 'pokemon_nav' && navMetrics && delegatePosition.source === 'gps_on_campus'
-          ? Math.round(navMetrics.bearingDeg)
-          : DEFAULT_CAMPUS_BEARING_DEG;
+  // Camera bearing stays strictly manual/static; gyroscope & course heading only rotate the character.
+  const effectiveHeading = manualHeading ?? DEFAULT_CAMPUS_BEARING_DEG;
 
   const activeSteps = googleSteps && googleSteps.length > 0 ? googleSteps : inAppRoute?.steps ?? [];
   const nextStep = activeSteps[0] ?? null;
@@ -3175,7 +3174,6 @@ export function KmcCampusMap({
       setDirectionsState('expanded');
       setSelectedBuildingTag(null);
       setRadarOpen(false);
-      setManualHeading(null);
     },
     [setTargetId]
   );
@@ -3193,7 +3191,6 @@ export function KmcCampusMap({
       setDirectionsState('expanded');
       setSelectedBuildingTag(null);
       setRadarOpen(false);
-      setManualHeading(null);
     },
     [setTargetId]
   );
@@ -3878,8 +3875,6 @@ export function KmcCampusMap({
             requestCompassPermission();
             setFollowUser(true);
             refreshGps();
-            setManualHeading(null);
-            setHeadingCommandNonce((n) => n + 1);
             setRecenterNonce((n) => n + 1);
           }}
           data-testid="map-recenter-btn"
