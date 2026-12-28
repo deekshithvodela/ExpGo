@@ -14,8 +14,10 @@ import {
   computeInAppCampusRoute,
   computeSafeInAppCampusRoute,
   isNavigableCampusOrigin,
+  nearestCampusNodeDistanceMeters,
   projectPointToNearestRoadSegment,
 } from '../../src/utils/campusRouter';
+import { KMC_CLICKABLE_BUILDING_TAGS } from '../../src/data/kmcCampusGeoJson';
 
 describe('Outdoor KMC Campus Router', () => {
   it('routes Main Gate -> Skill Center via Central Park Loop and avoids blocked West Campus Ave', () => {
@@ -91,6 +93,85 @@ describe('Outdoor KMC Campus Router', () => {
         computeSafeInAppCampusRoute(outside, { lat: 18.00122, lng: 79.59106 }, 'Main Building')
       ).toBeNull();
     }
+  });
+
+  it('routes from Main Gate apex to exact red-X building entrances with concise steps', () => {
+    const gateApex = { lat: 17.9975703, lng: 79.5887762 };
+    const findTag = (name: string) =>
+      KMC_CLICKABLE_BUILDING_TAGS.find((b) => b.name === name)!;
+
+    // All 16/16 navigable building tags sit within 2m of a connected road node (MGMSS stays non-navigable)
+    for (const b of KMC_CLICKABLE_BUILDING_TAGS) {
+      if (b.name.includes('MGMSS')) {
+        expect(isInsideKmcCampus(b.latitude, b.longitude)).toBe(false);
+        continue;
+      }
+      expect(
+        nearestCampusNodeDistanceMeters({ lat: b.latitude, lng: b.longitude })
+      ).toBeLessThanOrEqual(2);
+    }
+
+    // KMC Cricket Ground stays straight along Boys Hostel Perimeter Road (no oval track detour)
+    const cricketTag = findTag('KMC Cricket Ground');
+    expect(cricketTag.latitude).toBeCloseTo(18.002721, 5);
+    expect(cricketTag.longitude).toBeCloseTo(79.591042, 5);
+    const cricket = computeSafeInAppCampusRoute(
+      gateApex,
+      { lat: cricketTag.latitude, lng: cricketTag.longitude },
+      'KMC Cricket Ground'
+    )!;
+    expect(cricket.totalMeters).toBeLessThan(835);
+    expect(cricket.path.some((p) => Math.abs(p.lat - 18.003432) < 0.00005)).toBe(false);
+
+    // Boys & Rayudu Hostel stops at west entrance (n8186042819), no north overshoot or grass cut
+    const boysTag = findTag('Boys & Rayudu Hostel');
+    expect(boysTag.latitude).toBeCloseTo(18.001901, 5);
+    expect(boysTag.longitude).toBeCloseTo(79.592445, 5);
+    const boys = computeSafeInAppCampusRoute(
+      gateApex,
+      { lat: boysTag.latitude, lng: boysTag.longitude },
+      'Boys & Rayudu Hostel'
+    )!;
+    expect(boys.totalMeters).toBeLessThan(760);
+    expect(boys.path.some((p) => p.lat > 18.0022)).toBe(false);
+
+    const nri = computeSafeInAppCampusRoute(
+      gateApex,
+      { lat: findTag('NRI Alumni Auditorium').latitude, lng: findTag('NRI Alumni Auditorium').longitude },
+      'NRI Alumni Auditorium'
+    )!;
+    expect(nri.totalMeters).toBeLessThan(340);
+    expect(nri.steps.length).toBeLessThanOrEqual(3);
+    expect(nri.steps[0].instruction).not.toMatch(/Main Gate Plaza/i);
+
+    const main = computeSafeInAppCampusRoute(
+      gateApex,
+      { lat: findTag('Main Building').latitude, lng: findTag('Main Building').longitude },
+      'Main Building'
+    )!;
+    expect(main.steps.length).toBeLessThanOrEqual(3);
+
+    const pmssy = computeSafeInAppCampusRoute(
+      gateApex,
+      {
+        lat: findTag('KMC Super Speciality Hospital (PMSSY)').latitude,
+        lng: findTag('KMC Super Speciality Hospital (PMSSY)').longitude,
+      },
+      'PMSSY'
+    )!;
+    expect(pmssy.steps.length).toBeLessThanOrEqual(3);
+
+    // Skill Center uses its south entrance (kmc_north_nw_mid) via outdoor perimeter roads only
+    const skillTag = findTag('Skill Center');
+    expect(skillTag.latitude).toBeCloseTo(18.00205, 5);
+    expect(skillTag.longitude).toBeCloseTo(79.591418, 5);
+    const skill = computeSafeInAppCampusRoute(
+      gateApex,
+      { lat: skillTag.latitude, lng: skillTag.longitude },
+      'Skill Center'
+    )!;
+    expect(skill.steps.length).toBeLessThanOrEqual(7);
+    expect(skill.totalMeters).toBeGreaterThan(800);
   });
 });
 

@@ -223,23 +223,34 @@ async function main() {
     await page.waitForURL('**/KRITI_DEMO_ANANYA');
     await page.waitForSelector('[data-testid="delegate-experience-page"]');
 
-    // First-visit Male/Female prompt -> persists directly & 1-tap topbar switch toggles Male <-> Female
+    // First-visit artwork-only "Choose Your Card" prompt -> persists directly & topbar I/II toggles Style 1 <-> Style 2
     await page.waitForSelector('[data-testid="avatar-onboarding-modal"]');
+    const modalText = (await page.textContent('[data-testid="avatar-onboarding-modal"]')) || '';
+    if (!modalText.includes('Choose Your Card')) {
+      throw new Error(`Expected "Choose Your Card" heading, got: ${modalText}`);
+    }
+    if (/\b(male|female)\b/i.test(modalText) || /[♂♀]/.test(modalText)) {
+      throw new Error(`Expected gender-inclusive card modal without Male/Female/♂/♀, got: ${modalText}`);
+    }
     await page.click('[data-testid="avatar-choice-female"]');
     await page.waitForSelector('[data-testid="avatar-onboarding-modal"]', { state: 'detached' });
-    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Female"]');
+    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Style 2"]');
+    const switchText = (await page.textContent('[data-testid="avatar-switch-btn"]')) || '';
+    if (/[♂♀]/.test(switchText) || !switchText.includes('I') || !switchText.includes('II')) {
+      throw new Error(`Expected neutral I/II toggle pill, got: ${switchText}`);
+    }
     if ((await page.locator('.collector-pass-frame [data-testid="avatar-switch-btn"]').count()) !== 0) {
-      throw new Error('Expected character toggle to live in navbar, NOT inside collector pass card');
+      throw new Error('Expected card toggle to live in navbar, NOT inside collector pass card');
     }
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForSelector('[data-testid="delegate-experience-page"]');
     if ((await page.locator('[data-testid="avatar-onboarding-modal"]').count()) !== 0) {
-      throw new Error('Expected onboarding Male/Female modal to stay closed after saving selection');
+      throw new Error('Expected onboarding card modal to stay closed after saving selection');
     }
     await page.click('[data-testid="avatar-switch-btn"]');
-    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Male"]');
+    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Style 1"]');
     await page.click('[data-testid="avatar-switch-btn"]');
-    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Female"]');
+    await page.waitForSelector('[data-testid="avatar-switch-btn"][aria-label*="Style 2"]');
 
     await assertNoHorizontalOverflow(page, 'Delegate Card (360px)');
     await page.click('[data-testid="open-campus-map-btn"]');
@@ -380,6 +391,10 @@ async function main() {
     await page.click('[data-testid="building-directions-btn"]');
     await page.waitForSelector('[data-testid="building-directions-steps"]');
     await page.waitForSelector('[data-testid="route-directions-sheet"]:has-text("Library")');
+    const libStepCount = await page.locator('[data-testid="building-directions-steps"] li').count();
+    if (libStepCount > 5) {
+      throw new Error(`Expected concise Library directions (<= 5 steps), got ${libStepCount}`);
+    }
 
     // 3. Unauthorized OAuth Reset & Operational Staff Portals (Hospitality, Food, Attendance, Gamification)
     await page.goto(`${baseUrl}/hospitality/login`, { waitUntil: 'domcontentloaded' });

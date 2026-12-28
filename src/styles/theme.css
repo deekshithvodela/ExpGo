@@ -1695,7 +1695,7 @@ body.map-overscroll-lock {
   }
 }
 
-/* First-Visit Male / Female Character Selection Prompt */
+/* First-Visit Card Artwork Selection Prompt */
 .avatar-onboarding-backdrop {
   position: fixed;
   inset: 0;
@@ -1729,12 +1729,10 @@ body.map-overscroll-lock {
   background: #1c1b18;
   border: 1.5px solid #49463d;
   border-radius: 8px;
-  padding: 0.5rem;
+  padding: 0.35rem;
   cursor: pointer;
-  display: grid;
-  gap: 0.42rem;
-  text-align: center;
-  color: #f4eedf;
+  display: block;
+  overflow: hidden;
   transition: border-color 0.14s ease, transform 0.12s ease, background 0.14s ease;
 }
 

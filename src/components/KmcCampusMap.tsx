@@ -10,7 +10,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 
 setWorkerUrl(maplibreWorkerUrl);
 import { APIProvider, Map as GoogleMap, Marker, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Building2, ChevronDown, ChevronUp, Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Layers, MapPin, Minus, Navigation2, Plus, RefreshCw, Rotate3d, RotateCw, X } from 'lucide-react';
+import { Building2, ChevronDown, ChevronUp, Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Layers, MapPin, Navigation2, RefreshCw, X } from 'lucide-react';
 import type { MapCategory, MapLocation } from '../types/domain';
 import {
   MAX_VALID_CAMPUS_GPS_ACCURACY_M,
@@ -27,6 +27,11 @@ import {
   type DelegateAvatarState,
   type DelegateAvatarVariant,
 } from '../utils/delegateAvatar3dLayer';
+import {
+  createJunctionSignageCustomLayer,
+  JUNCTION_SIGNAGE_LAYER_ID,
+  setJunctionSignageVisible,
+} from '../utils/junctionSignage3dLayer';
 import { type HybridIndoorRouteResult } from '../utils/indoorRouter';
 import {
   ALL_INDOOR_ROOM_POIS,
@@ -92,7 +97,7 @@ const KMC_QUERY = 'Kakatiya Medical College, Warangal, Telangana, India';
 const DEFAULT_CAMPUS_BEARING_DEG = 31;
 
 const DEFAULT_INDOOR_ANCHOR_SPOTS = [
-  { lat: 17.99742, lng: 79.58867, label: 'KMC Main Gate' },
+  { lat: 17.9975703, lng: 79.5887762, label: 'KMC Main Gate' },
   { lat: 18.00095, lng: 79.59088, label: 'Academic Block' },
   { lat: 18.00222, lng: 79.59153, label: 'Kakatiya Auditorium' },
   { lat: 18.00228, lng: 79.59122, label: 'KMC Skill Center' },
@@ -542,7 +547,6 @@ function MapLibre3DStage({
   overview2dMode = false,
   headingDeg,
   headingCommandNonce = 0,
-  orbitRotateMode = false,
   zoomLevel,
   zoomCommandNonce,
   recenterNonce,
@@ -579,7 +583,6 @@ function MapLibre3DStage({
   overview2dMode?: boolean;
   headingDeg: number;
   headingCommandNonce?: number;
-  orbitRotateMode?: boolean;
   zoomLevel: number;
   zoomCommandNonce: number;
   recenterNonce: number;
@@ -655,8 +658,6 @@ function MapLibre3DStage({
   onUserPanMapRef.current = onUserPanMap;
   const pickerModeRef = useRef(pickerMode);
   pickerModeRef.current = pickerMode;
-  const orbitRotateRef = useRef(orbitRotateMode);
-  orbitRotateRef.current = orbitRotateMode;
   const avatarStateRef = useRef<DelegateAvatarState>({
     lat: delegatePos.lat,
     lng: delegatePos.lng,
@@ -1198,6 +1199,15 @@ function MapLibre3DStage({
           // Fallback cleanly to DOM marker when WebGL layer initialization fails
         }
       }
+      if (!map.getLayer(JUNCTION_SIGNAGE_LAYER_ID)) {
+        try {
+          map.addLayer(
+            createJunctionSignageCustomLayer(!overview2dRef.current && !pickerModeRef.current)
+          );
+        } catch {
+          // Non-fatal fallback if optional 3D signage layer fails to initialize
+        }
+      }
     });
 
     map.on('click', (ev) => {
@@ -1235,7 +1245,7 @@ function MapLibre3DStage({
       if (!pickerModeRef.current) map.getCanvas().style.cursor = 'pointer';
     });
     map.on('mouseleave', 'buildings-3d-interactive', () => {
-      map.getCanvas().style.cursor = orbitRotateRef.current ? 'grab' : '';
+      map.getCanvas().style.cursor = '';
     });
     map.on('mousemove', 'buildings-3d', (ev) => {
       if (pickerModeRef.current) return;
@@ -1244,11 +1254,11 @@ function MapLibre3DStage({
         name === 'KMC Skill Center' ||
         name === 'Kakatiya Medical College Main Bldg' ||
         name === 'Sports Auditorium';
-      map.getCanvas().style.cursor = isInteractiveIndoor ? 'pointer' : orbitRotateRef.current ? 'grab' : '';
+      map.getCanvas().style.cursor = isInteractiveIndoor ? 'pointer' : '';
     });
 
     map.on('mouseleave', 'buildings-3d', () => {
-      map.getCanvas().style.cursor = orbitRotateRef.current ? 'grab' : '';
+      map.getCanvas().style.cursor = '';
     });
 
     map.on('mouseenter', 'indoor-rooms-3d', () => {
@@ -1256,7 +1266,7 @@ function MapLibre3DStage({
     });
 
     map.on('mouseleave', 'indoor-rooms-3d', () => {
-      map.getCanvas().style.cursor = orbitRotateRef.current ? 'grab' : '';
+      map.getCanvas().style.cursor = '';
     });
 
     // Keep elevated indoor POI pills locked to true floor height & collapse colliding pills smoothly on dense wings
@@ -1368,22 +1378,21 @@ function MapLibre3DStage({
     syncMarkerAltitudesRef.current = syncMarkerAltitudes;
     map.on('move', syncMarkerAltitudes);
 
-    // Suppress canvas contextmenu & block mobile pull-to-refresh overscroll while orbiting in 3D view
+    // Suppress canvas contextmenu & block mobile pull-to-refresh overscroll inside the map stage
     const preventContextMenu = (ev: MouseEvent) => ev.preventDefault();
-    const preventOrbitScroll = (ev: TouchEvent) => {
-      if (orbitRotateRef.current || ev.touches.length >= 2) {
-        ev.preventDefault();
-      }
+    const preventPullToRefresh = (ev: TouchEvent) => {
+      ev.preventDefault();
     };
     el.addEventListener('contextmenu', preventContextMenu);
-    el.addEventListener('touchmove', preventOrbitScroll, { passive: false });
+    el.addEventListener('touchmove', preventPullToRefresh, { passive: false });
 
-    let orbitDragState: { startX: number; startY: number; startBearing: number; startPitch: number } | null = null;
+    // Free Left-Drag always pans; Right-drag / Ctrl+drag (native) + Shift/Alt+Left-drag rotate & tilt
+    let modifierOrbitState: { startX: number; startY: number; startBearing: number; startPitch: number } | null = null;
     const onPointerDown = (ev: PointerEvent) => {
-      if (ev.button === 0 && (orbitRotateRef.current || ev.shiftKey)) {
+      if (ev.button === 0 && (ev.shiftKey || ev.altKey)) {
         ev.preventDefault();
         map.dragPan.disable();
-        orbitDragState = {
+        modifierOrbitState = {
           startX: ev.clientX,
           startY: ev.clientY,
           startBearing: map.getBearing(),
@@ -1392,19 +1401,17 @@ function MapLibre3DStage({
       }
     };
     const onPointerMove = (ev: PointerEvent) => {
-      if (!orbitDragState) return;
-      const dx = ev.clientX - orbitDragState.startX;
-      const dy = ev.clientY - orbitDragState.startY;
-      const nextBearing = orbitDragState.startBearing + dx * 0.45;
-      const nextPitch = Math.max(38, Math.min(78, orbitDragState.startPitch - dy * 0.35));
+      if (!modifierOrbitState) return;
+      const dx = ev.clientX - modifierOrbitState.startX;
+      const dy = ev.clientY - modifierOrbitState.startY;
+      const nextBearing = modifierOrbitState.startBearing + dx * 0.45;
+      const nextPitch = Math.max(0, Math.min(78, modifierOrbitState.startPitch - dy * 0.35));
       map.jumpTo({ bearing: nextBearing, pitch: nextPitch });
     };
     const onPointerUp = () => {
-      if (!orbitDragState) return;
-      orbitDragState = null;
-      if (!orbitRotateRef.current) {
-        map.dragPan.enable();
-      }
+      if (!modifierOrbitState) return;
+      modifierOrbitState = null;
+      map.dragPan.enable();
     };
     el.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
@@ -1432,7 +1439,7 @@ function MapLibre3DStage({
       unmounted = true;
       mapStyleReadyRef.current = false;
       el.removeEventListener('contextmenu', preventContextMenu);
-      el.removeEventListener('touchmove', preventOrbitScroll);
+      el.removeEventListener('touchmove', preventPullToRefresh);
       el.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
@@ -1450,19 +1457,6 @@ function MapLibre3DStage({
     };
   }, []);
 
-  // Toggle Left-Drag Orbit vs Pan mode cleanly
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-    if (orbitRotateMode) {
-      map.dragPan.disable();
-      map.getCanvas().style.cursor = 'grab';
-    } else {
-      map.dragPan.enable();
-      map.getCanvas().style.cursor = '';
-    }
-  }, [orbitRotateMode]);
-
   // Switch cleanly between Interactive 2D Full-Campus Overview and 3D Street Navigation
   useEffect(() => {
     const map = mapRef.current;
@@ -1473,6 +1467,7 @@ function MapLibre3DStage({
 
     const applyMode = () => {
       applyCampusOverview2dStyle(map, overview2dMode);
+      setJunctionSignageVisible(map, !overview2dMode && !pickerMode);
       if (overview2dMode) {
         map.stop();
         map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
@@ -1542,7 +1537,11 @@ function MapLibre3DStage({
     map.easeTo({
       center: [followPos.lng, followPos.lat],
       padding: pad,
-      ...(isHighSpeed && !pickerMode ? { zoom: Math.min(map.getZoom(), 19.0) } : {}),
+      ...(recenterTriggered && !pickerMode
+        ? { zoom: TPP_DEFAULT_ZOOM, pitch: TPP_DEFAULT_PITCH }
+        : isHighSpeed && !pickerMode
+          ? { zoom: Math.min(map.getZoom(), 19.0) }
+          : {}),
       duration: targetChanged || recenterTriggered ? 420 : 300,
     });
   }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, delegateSpeedMps, followUser, overview2dMode, pickerMode]);
@@ -3055,7 +3054,6 @@ export function KmcCampusMap({
   const [directionsState, setDirectionsState] = useState<'minimized' | 'peek' | 'expanded'>('peek');
   const [manualHeading, setManualHeading] = useState<number | null>(null);
   const [headingCommandNonce, setHeadingCommandNonce] = useState<number>(0);
-  const [orbitRotateMode, setOrbitRotateMode] = useState<boolean>(!pickerMode);
   const [webglFailed, setWebglFailed] = useState<boolean>(false);
   const [googleSteps, setGoogleSteps] = useState<Array<{ instruction: string; distanceMeters: number }> | null>(null);
   const hasAutoCenteredRef = useRef<boolean>(false);
@@ -3875,34 +3873,17 @@ export function KmcCampusMap({
             requestCompassPermission();
             setFollowUser(true);
             refreshGps();
+            if (viewMode === 'pokemon_nav' && !pickerMode) {
+              setTilt67(true);
+              setZoomLevel(TPP_DEFAULT_ZOOM);
+              setZoomCommandNonce((n) => n + 1);
+            }
             setRecenterNonce((n) => n + 1);
           }}
           data-testid="map-recenter-btn"
         >
           <Crosshair size={16} />
         </button>
-        {viewMode === 'pokemon_nav' && (
-          <>
-            <button
-              type="button"
-              className={`pogo-rail-btn ${tilt67 ? 'active' : ''}`}
-              title="Toggle 65°/67.5° 3D Tilt"
-              onClick={() => setTilt67((v) => !v)}
-              data-testid="map-tilt-btn"
-            >
-              <Rotate3d size={16} />
-            </button>
-            <button
-              type="button"
-              className={`pogo-rail-btn ${orbitRotateMode ? 'active' : ''}`}
-              title={orbitRotateMode ? 'Orbit Mode ON (Drag rotates 360° around avatar • Tap for Free Pan)' : 'Free Pan ON (Tap to lock 360° Orbit around avatar)'}
-              onClick={() => setOrbitRotateMode((v) => !v)}
-              data-testid="map-orbit-toggle-btn"
-            >
-              <RotateCw size={15} />
-            </button>
-          </>
-        )}
         <button
           type="button"
           className={`pogo-rail-btn ${manualHeading === 0 ? 'active' : ''}`}
@@ -3915,30 +3896,6 @@ export function KmcCampusMap({
           data-testid="map-rotate-btn"
         >
           <Compass size={16} />
-        </button>
-        <button
-          type="button"
-          className="pogo-rail-btn"
-          title="Zoom In"
-          onClick={() => {
-            setZoomLevel((z) => Math.min(21.0, z + 0.6));
-            setZoomCommandNonce((n) => n + 1);
-          }}
-          data-testid="map-zoom-in-btn"
-        >
-          <Plus size={15} />
-        </button>
-        <button
-          type="button"
-          className="pogo-rail-btn"
-          title="Zoom Out"
-          onClick={() => {
-            setZoomLevel((z) => Math.max(15.5, z - 0.6));
-            setZoomCommandNonce((n) => n + 1);
-          }}
-          data-testid="map-zoom-out-btn"
-        >
-          <Minus size={15} />
         </button>
         {!pickerMode && (
           <>
@@ -4070,7 +4027,6 @@ export function KmcCampusMap({
               overview2dMode={is2DOverview}
               headingDeg={is2DOverview ? 0 : effectiveHeading}
               headingCommandNonce={headingCommandNonce}
-              orbitRotateMode={is2DOverview ? false : orbitRotateMode}
               zoomLevel={zoomLevel}
               zoomCommandNonce={zoomCommandNonce}
               recenterNonce={recenterNonce}

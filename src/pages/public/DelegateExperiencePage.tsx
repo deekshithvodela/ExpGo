@@ -205,19 +205,19 @@ export function DelegateExperiencePage() {
                   const next = experience.delegate.avatar_style === 'female' ? 'male' : 'female';
                   void handleSelectAvatarStyle(next);
                 }}
-                title={`Switch character (Currently ${
-                  experience.delegate.avatar_style === 'female' ? 'Female' : 'Male'
+                title={`Switch card style (Currently Style ${
+                  experience.delegate.avatar_style === 'female' ? '2' : '1'
                 })`}
-                aria-label={`Switch character look (currently ${
-                  experience.delegate.avatar_style === 'female' ? 'Female' : 'Male'
+                aria-label={`Switch card style (currently Style ${
+                  experience.delegate.avatar_style === 'female' ? '2' : '1'
                 })`}
                 data-testid="avatar-switch-btn"
               >
                 <span className={experience.delegate.avatar_style === 'male' ? 'active' : undefined}>
-                  ♂
+                  I
                 </span>
                 <span className={experience.delegate.avatar_style === 'female' ? 'active' : undefined}>
-                  ♀
+                  II
                 </span>
               </button>
             )}
@@ -377,7 +377,7 @@ export function DelegateExperiencePage() {
                   <div className="collector-art-box">
                     <img
                       src={`${import.meta.env.BASE_URL}cards/hero-${cardVariant}.webp`}
-                      alt={`KRITI 2027 ${cardVariant === 'female' ? 'Female' : 'Male'} Delegate Card Artwork`}
+                      alt={`KRITI 2027 Delegate Card Artwork (Style ${cardVariant === 'female' ? '2' : '1'})`}
                       className="collector-art-img"
                     />
                   </div>
@@ -431,20 +431,20 @@ export function DelegateExperiencePage() {
                   className="avatar-onboarding-backdrop"
                   role="dialog"
                   aria-modal="true"
-                  aria-label="Choose Delegate Character"
+                  aria-label="Choose Your Card"
                   data-testid="avatar-onboarding-modal"
                 >
                   <div className="avatar-onboarding-modal">
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                       <div>
                         <span className="badge badge-crimson" style={{ fontSize: '0.64rem' }}>
-                          DELEGATE LOOK
+                          DELEGATE CARD
                         </span>
                         <h2 style={{ margin: '0.4rem 0 0.15rem', fontSize: '1.05rem', color: '#f7f1e3' }}>
-                          Choose Your Character
+                          Choose Your Card
                         </h2>
                         <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
-                          Used for your KRITI Collector Pass and your 3D campus navigator.
+                          Pick a card artwork for your pass and campus navigator.
                         </p>
                       </div>
                       {!needsAvatarChoice && (
@@ -470,6 +470,7 @@ export function DelegateExperiencePage() {
                       <button
                         type="button"
                         disabled={avatarSaving}
+                        aria-label="Card Style 1"
                         className={`avatar-choice-card ${
                           experience.delegate.avatar_style === 'male' ? 'active' : ''
                         }`}
@@ -478,20 +479,15 @@ export function DelegateExperiencePage() {
                       >
                         <img
                           src={`${import.meta.env.BASE_URL}cards/hero-male.webp`}
-                          alt="Male Lab-Coat Collector"
+                          alt="Card Style 1"
                           className="avatar-choice-thumb"
                         />
-                        <div>
-                          <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>Male</div>
-                          <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                            Lab Coat &amp; Trousers
-                          </div>
-                        </div>
                       </button>
 
                       <button
                         type="button"
                         disabled={avatarSaving}
+                        aria-label="Card Style 2"
                         className={`avatar-choice-card ${
                           experience.delegate.avatar_style === 'female' ? 'active' : ''
                         }`}
@@ -500,15 +496,9 @@ export function DelegateExperiencePage() {
                       >
                         <img
                           src={`${import.meta.env.BASE_URL}cards/hero-female.webp`}
-                          alt="Female Lab-Coat Collector"
+                          alt="Card Style 2"
                           className="avatar-choice-thumb"
                         />
-                        <div>
-                          <div style={{ fontWeight: 800, fontSize: '0.88rem' }}>Female</div>
-                          <div style={{ fontSize: '0.68rem', color: 'var(--text-muted)' }}>
-                            Lab Coat &amp; Skirt
-                          </div>
-                        </div>
                       </button>
                     </div>
                   </div>

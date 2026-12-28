@@ -421,7 +421,7 @@ export function useCampusNavigation(locations: MapLocation[]) {
   }, [locations]);
 
   const campusGateFallback = useMemo(
-    () => ({ lat: 17.99742, lng: 79.58867 }),
+    () => ({ lat: 17.9975703, lng: 79.5887762 }),
     []
   );
 

@@ -684,6 +684,24 @@ export const KMC_ROAD_NODES: RoadNode[] = [
     "label": "District TB Control Office End",
     "lat": 17.99926,
     "lng": 79.58888
+  },
+  {
+    "id": "kmc_post_office_entry",
+    "label": "Library & Academic West Drive",
+    "lat": 18.00148,
+    "lng": 79.589585
+  },
+  {
+    "id": "kmc_library_entry",
+    "label": "Library & Academic West Drive",
+    "lat": 18.00164,
+    "lng": 79.589588
+  },
+  {
+    "id": "kmc_cricket_entry",
+    "label": "Boys Hostel Perimeter Road",
+    "lat": 18.002721,
+    "lng": 79.591042
   }
 ];
 
@@ -934,6 +952,14 @@ export const KMC_ROAD_EDGES: Array<[string, string]> = [
   ],
   [
     "n2840154564",
+    "kmc_post_office_entry"
+  ],
+  [
+    "kmc_post_office_entry",
+    "kmc_library_entry"
+  ],
+  [
+    "kmc_library_entry",
     "n8157999448"
   ],
   [
@@ -1098,6 +1124,10 @@ export const KMC_ROAD_EDGES: Array<[string, string]> = [
   ],
   [
     "n8157999457",
+    "kmc_cricket_entry"
+  ],
+  [
+    "kmc_cricket_entry",
     "n8186027404"
   ],
   [
@@ -1226,6 +1256,30 @@ function buildingIndoorIdForName(
   return undefined;
 }
 
+/**
+ * Road-side building entry coordinates (red-X entrance markers) so routing targets
+ * each building's real doorway instead of its roof/label center.
+ * MGMSS remains intentionally omitted (non-navigable until road links are enabled).
+ */
+const BUILDING_ENTRY_OVERRIDES: Readonly<Record<string, { lat: number; lng: number }>> = {
+  'Main Building': { lat: 18.0010763, lng: 79.5907019 },
+  'Skill Center': { lat: 18.00205, lng: 79.591418 },
+  'Sports Auditorium': { lat: 18.002522, lng: 79.591948 },
+  'KMC Cricket Ground': { lat: 18.002721, lng: 79.591042 },
+  'Ladies Hostel': { lat: 18.0021634, lng: 79.5895928 },
+  Library: { lat: 18.00164, lng: 79.589588 },
+  'Post Office': { lat: 18.00148, lng: 79.589585 },
+  MRU: { lat: 18.0009247, lng: 79.5900706 },
+  'NRI Alumni Auditorium': { lat: 17.9997, lng: 79.59039 },
+  'Gymkhana (G) Student Body Room (1F)': { lat: 18.0002438, lng: 79.5916691 },
+  'Government College of Nursing': { lat: 17.99891, lng: 79.593201 },
+  'KMC Guest House': { lat: 17.9987595, lng: 79.5895507 },
+  'District TB Control Office': { lat: 17.99926, lng: 79.58888 },
+  'KMC Super Speciality Hospital (PMSSY)': { lat: 18.000028, lng: 79.588706 },
+  'Union Bank': { lat: 17.99758, lng: 79.58902 },
+  'Boys & Rayudu Hostel': { lat: 18.001901, lng: 79.592445 },
+};
+
 /** Every campus building name tag rendered on the map (clickable to inspect & navigate). */
 export const KMC_CLICKABLE_BUILDING_TAGS: readonly CampusBuildingNavTarget[] =
   KMC_BUILDING_LABELS_GEOJSON.features
@@ -1237,6 +1291,7 @@ export const KMC_CLICKABLE_BUILDING_TAGS: readonly CampusBuildingNavTarget[] =
         .replace(/[^a-z0-9]+/g, '-')
         .replace(/(^-|-$)/g, '');
       const [lng, lat] = f.geometry.coordinates;
+      const entry = BUILDING_ENTRY_OVERRIDES[singleName];
       return {
         id: `bldg-${slug}`,
         name: singleName,
@@ -1244,8 +1299,8 @@ export const KMC_CLICKABLE_BUILDING_TAGS: readonly CampusBuildingNavTarget[] =
         rawLabel: f.properties.label,
         subtitle: f.properties.kind === 'hospital' ? 'Hospital Complex' : 'KMC Campus Building',
         kind: f.properties.kind,
-        latitude: lat,
-        longitude: lng,
+        latitude: entry ? entry.lat : lat,
+        longitude: entry ? entry.lng : lng,
         indoorBuildingId: buildingIndoorIdForName(singleName),
       };
     });

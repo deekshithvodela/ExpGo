@@ -17,7 +17,12 @@ import {
   KMC_ROAD_NODES,
   KMC_VISUAL_CAMPUS_POLYGON,
 } from '../../src/data/kmcCampusGeoJson';
-import { isInsideKmcCampus, isInsideVisualKmcCampus } from '../../src/hooks/useCampusNavigation';
+import { isInsideKmcCampus, isInsideVisualKmcCampus, haversineMeters } from '../../src/hooks/useCampusNavigation';
+import { isPointInsidePolygon } from '../../src/utils/campusRouter';
+import {
+  KMC_JUNCTION_SIGNBOARDS,
+  buildJunctionSignboardMesh,
+} from '../../src/utils/junctionSignage3dLayer';
 import { Matrix4 } from 'three';
 import {
   KALA_THORANAM_COORDS,
@@ -283,6 +288,26 @@ describe('KMC Campus GeoJSON & Landmark Integrity', () => {
     maleBodyBounds.getSize(maleDims);
     expect(maleDims.y).toBeGreaterThan(3.2);
     expect(maleDims.y).toBeLessThan(4.6);
+  });
+
+  it('places curated 3D junction direction signboards on verges inside campus', () => {
+    expect(KMC_JUNCTION_SIGNBOARDS.length).toBe(6);
+    const nodeMap = new Map(KMC_ROAD_NODES.map((n) => [n.id, n]));
+    for (const spec of KMC_JUNCTION_SIGNBOARDS) {
+      expect(spec.lines.length).toBeGreaterThanOrEqual(2);
+      expect(spec.lines.length).toBeLessThanOrEqual(3);
+      expect(isPointInsidePolygon(spec.lng, spec.lat, KMC_NAVIGABLE_CAMPUS_POLYGON)).toBe(true);
+      const node = nodeMap.get(spec.junctionNodeId);
+      expect(node).toBeDefined();
+      expect(haversineMeters({ lat: spec.lat, lng: spec.lng }, node!)).toBeLessThanOrEqual(16);
+
+      const mesh = buildJunctionSignboardMesh(spec, null);
+      expect(mesh.name).toBe(spec.id);
+      expect(mesh.getObjectByName(`${spec.id}-front`)).toBeDefined();
+      expect(mesh.getObjectByName(`${spec.id}-back`)).toBeDefined();
+      expect(mesh.getObjectByName(`${spec.id}-post-l`)).toBeDefined();
+      expect(mesh.getObjectByName(`${spec.id}-post-r`)).toBeDefined();
+    }
   });
 });
 

@@ -87,6 +87,56 @@ function compassDirection(deg: number): string {
   return dirs[Math.round(deg / 45) % 8];
 }
 
+function signedAngleDiff(prevDeg: number, nextDeg: number): number {
+  return ((nextDeg - prevDeg + 540) % 360) - 180;
+}
+
+function isRoundaboutNodeLabel(label: string): boolean {
+  return /Central Park Loop|Central Roundabout|Central Lawn/i.test(label);
+}
+
+function corridorNameForLabel(label: string): string {
+  if (isRoundaboutNodeLabel(label)) return 'Central Park Roundabout';
+  if (
+    /Main Campus Avenue|KMC West Avenue Junction|Alumni Building Junction|Central Park South Approach|KMC Main Gate Plaza/i.test(
+      label
+    )
+  ) {
+    return 'Main Campus Avenue';
+  }
+  if (/West Campus Avenue/i.test(label)) return 'West Campus Avenue';
+  if (/Dining & Hostel Drive|East Campus Drive Junction|Hostel Circle South/i.test(label)) {
+    return 'Dining & Hostel Drive';
+  }
+  if (/Boys Hostel Perimeter|North Academic Perimeter|KMC Boys Hostel|Rayudu Hostel Approach/i.test(label)) {
+    return 'Boys Hostel Perimeter Road';
+  }
+  if (/Library & Academic West Drive|Academic West Crossroads|Ladies Hostel Approach/i.test(label)) {
+    return 'Library & Hostel Drive';
+  }
+  if (/Alumni Pavilion Spur|Alumni Building Drive/i.test(label)) return 'Alumni Auditorium Drive';
+  if (/District TB/i.test(label)) return 'District TB Office Lane';
+  if (/Union Bank/i.test(label)) return 'Union Bank Lane';
+  if (/Skill Center|Auditorium/i.test(label)) return 'Skill Center Courtyard Walk';
+  if (/Library Courtyard/i.test(label)) return 'Library Courtyard Path';
+  if (/Campus Drive|Junction|Crossroads|Approach/i.test(label)) return 'campus road';
+  return label;
+}
+
+function turnVerbForDelta(deltaDeg: number): string {
+  if (deltaDeg >= 110) return 'Sharp right';
+  if (deltaDeg >= 55) return 'Turn right';
+  if (deltaDeg >= 35) return 'Bear right';
+  if (deltaDeg <= -110) return 'Sharp left';
+  if (deltaDeg <= -55) return 'Turn left';
+  return 'Bear left';
+}
+
+function formatCorridorPhrase(corridor: string, isStart: boolean): string {
+  if (corridor === 'campus road') return 'along campus road';
+  return isStart ? `on ${corridor}` : `onto ${corridor}`;
+}
+
 function findNearestNodeId(pt: { lat: number; lng: number }): string {
   let bestId = KMC_ROAD_NODES[0].id;
   let bestDist = Infinity;
@@ -162,47 +212,115 @@ export function computeInAppCampusRoute(
   }
 
   const path: Array<{ lat: number; lng: number }> = [{ lat: from.lat, lng: from.lng }];
-  const steps: RouteStep[] = [];
+  const compiledSteps: Array<{
+    instruction: string;
+    distanceMeters: number;
+    kind: 'start' | 'roundabout' | 'turn';
+    corridor: string;
+    exitDir?: string;
+  }> = [];
   let prevHeading: number | null = null;
-  let lastRoadLabel = '';
+  let inRoundabout = false;
 
   for (let i = 0; i < nodeIds.length; i++) {
     const node = nodeMap.get(nodeIds[i])!;
     const prevPt = path[path.length - 1];
     const segDist = haversineMeters(prevPt, node);
-    if (segDist > 4) {
-      const heading = bearingDegrees(prevPt, node);
-      const dir = compassDirection(heading);
-      const headingDelta =
-        prevHeading === null
-          ? 180
-          : Math.min(Math.abs(heading - prevHeading), 360 - Math.abs(heading - prevHeading));
-
-      // Merge gentle road curves onto the active step so banners stay clean
-      // while `path` preserves every curve vertex for accurate 3D line rendering.
-      if (steps.length > 0 && headingDelta < 28 && node.label === lastRoadLabel) {
-        steps[steps.length - 1].distanceMeters += Math.round(segDist);
-      } else {
-        steps.push({
-          instruction: `Head ${dir} to ${node.label}`,
-          distanceMeters: Math.round(segDist),
-        });
-        prevHeading = heading;
-        lastRoadLabel = node.label;
-      }
+    if (segDist > 1.5) {
       path.push({ lat: node.lat, lng: node.lng });
     }
+    if (segDist <= 2) continue;
+
+    const heading = bearingDegrees(prevPt, node);
+    const dir = compassDirection(heading);
+    const delta = prevHeading === null ? 0 : signedAngleDiff(prevHeading, heading);
+    const roundabout = isRoundaboutNodeLabel(node.label);
+    const corridor = corridorNameForLabel(node.label);
+    const last = compiledSteps[compiledSteps.length - 1];
+
+    if (roundabout && inRoundabout && last) {
+      last.distanceMeters += Math.round(segDist);
+      last.exitDir = dir;
+      last.instruction = `At Central Park Roundabout, continue ${dir}`;
+    } else if (roundabout) {
+      compiledSteps.push({
+        instruction: `At Central Park Roundabout, continue ${dir}`,
+        distanceMeters: Math.round(segDist),
+        kind: 'roundabout',
+        corridor: 'Central Park Roundabout',
+        exitDir: dir,
+      });
+      inRoundabout = true;
+    } else if (compiledSteps.length === 0) {
+      compiledSteps.push({
+        instruction: `Head ${dir} ${formatCorridorPhrase(corridor, true)}`,
+        distanceMeters: Math.round(segDist),
+        kind: 'start',
+        corridor,
+      });
+      inRoundabout = false;
+    } else if (last.kind === 'roundabout') {
+      compiledSteps.push({
+        instruction: `Exit roundabout ${dir} ${formatCorridorPhrase(corridor, false)}`,
+        distanceMeters: Math.round(segDist),
+        kind: 'turn',
+        corridor,
+      });
+      inRoundabout = false;
+    } else if (Math.abs(delta) < 35) {
+      last.distanceMeters += Math.round(segDist);
+      inRoundabout = false;
+    } else if (segDist < 12 && Math.abs(delta) < 75) {
+      last.distanceMeters += Math.round(segDist);
+      inRoundabout = false;
+    } else {
+      compiledSteps.push({
+        instruction: `${turnVerbForDelta(delta)} ${formatCorridorPhrase(corridor, false)}`,
+        distanceMeters: Math.round(segDist),
+        kind: 'turn',
+        corridor,
+      });
+      inRoundabout = false;
+    }
+    prevHeading = heading;
+  }
+
+  // Merge tiny connector stubs (< 26m) immediately preceding a turn onto the same/named corridor
+  const mergedSteps: RouteStep[] = [];
+  for (let i = 0; i < compiledSteps.length; i++) {
+    const curr = compiledSteps[i];
+    const next = compiledSteps[i + 1];
+    if (
+      next &&
+      curr.kind === 'turn' &&
+      next.kind === 'turn' &&
+      curr.distanceMeters < 26 &&
+      (next.corridor === curr.corridor ||
+        next.corridor === 'Dining & Hostel Drive' ||
+        next.corridor === 'Library & Hostel Drive')
+    ) {
+      next.distanceMeters += curr.distanceMeters;
+      continue;
+    }
+    mergedSteps.push({
+      instruction: curr.instruction,
+      distanceMeters: Math.max(1, curr.distanceMeters),
+    });
   }
 
   const lastPt = path[path.length - 1];
   const finalLeg = haversineMeters(lastPt, to);
-  if (finalLeg > 3 || steps.length === 0) {
+  if (finalLeg > 2) {
+    path.push({ lat: to.lat, lng: to.lng });
+  }
+  if (finalLeg > 8 || mergedSteps.length === 0) {
     const dir = compassDirection(bearingDegrees(lastPt, to));
-    steps.push({
+    mergedSteps.push({
       instruction: `Walk ${dir} to ${targetName}`,
       distanceMeters: Math.max(1, Math.round(finalLeg)),
     });
-    path.push({ lat: to.lat, lng: to.lng });
+  } else {
+    mergedSteps[mergedSteps.length - 1].instruction = `${mergedSteps[mergedSteps.length - 1].instruction} → ${targetName}`;
   }
 
   let totalMeters = 0;
@@ -216,7 +334,7 @@ export function computeInAppCampusRoute(
     totalMeters,
     walkMinutes: estimateWalkMinutes(totalMeters),
     bearingDeg,
-    steps,
+    steps: mergedSteps,
   };
 }
 
