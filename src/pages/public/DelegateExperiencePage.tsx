@@ -26,6 +26,7 @@ import {
   type SubwayCoinItem,
 } from '../../components/SubwayCoinShelf';
 import { parseDelegateCardFields, resolveDelegateCardVariant } from '../../utils/delegateCard';
+import { getCurrentlyHappeningLabel } from '../../data/kritiItinerary';
 import { formatDurationMs } from '../../utils/qr';
 
 export function DelegateExperiencePage() {
@@ -33,6 +34,12 @@ export function DelegateExperiencePage() {
   const [mapOpen, setMapOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [experience, setExperience] = useState<PublicExperienceResponse | null>(null);
   const [allStamps, setAllStamps] = useState<StampItem[]>([]);
   const [eventsCatalog, setEventsCatalog] = useState<EventCatalogItem[]>([]);
@@ -409,9 +416,12 @@ export function DelegateExperiencePage() {
                         <div className="collector-meta-val">{cardMeta.city}</div>
                       </div>
                       <div>
-                        <div className="collector-meta-label">CATEGORY</div>
-                        <div className="collector-meta-val collector-meta-val-crimson">
-                          {cardMeta.category}
+                        <div className="collector-meta-label">LIVE NOW</div>
+                        <div
+                          className="collector-meta-val collector-meta-val-crimson"
+                          data-testid="collector-live-now"
+                        >
+                          {getCurrentlyHappeningLabel(nowMs)}
                         </div>
                       </div>
                     </div>
@@ -420,6 +430,7 @@ export function DelegateExperiencePage() {
                       <span>&#10022;</span>
                       <span>DELEGATE CLASS</span>
                       <strong>ACTIVE</strong>
+                      <span>&#10022;</span>
                     </div>
                   </div>
                 </div>

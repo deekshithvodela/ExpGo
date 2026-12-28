@@ -18,6 +18,8 @@ export interface DelegateAvatarState {
   lng: number;
   headingDeg: number | null;
   speedMps?: number | null;
+  altitudeM?: number;
+  indoors?: boolean;
   variant: DelegateAvatarVariant;
   isLive: boolean;
   visible: boolean;
@@ -49,6 +51,7 @@ export interface DelegateAvatarRig {
   shadowDisc: THREE.Mesh;
   gpsRing: THREE.Mesh;
   gpsPulseRing: THREE.Mesh;
+  xrayHaloRing: THREE.Mesh;
   setLiveColor: (isLive: boolean) => void;
   setHoverboardBlend: (blend: number, elapsedSec: number) => void;
 }
@@ -557,6 +560,23 @@ export function buildDelegateAvatarGroup(variant: DelegateAvatarVariant): Delega
   gpsPulseRing.position.set(0, 0.038, 0);
   root.add(gpsPulseRing);
 
+  // Subtle always-on-top indicator shown only while standing inside buildings so walls never hide the delegate
+  const xrayMat = new THREE.MeshBasicMaterial({
+    color: 0xe84c3d,
+    transparent: true,
+    opacity: 0.44,
+    side: THREE.DoubleSide,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const xrayHaloRing = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.32, 36), xrayMat);
+  xrayHaloRing.name = 'avatar-indoor-xray-halo';
+  xrayHaloRing.rotation.x = -Math.PI / 2;
+  xrayHaloRing.position.set(0, 0.08, 0);
+  xrayHaloRing.renderOrder = 20;
+  xrayHaloRing.visible = false;
+  root.add(xrayHaloRing);
+
   const dirChevron = new THREE.Mesh(new THREE.ConeGeometry(0.20, 0.38, 3), ringMat);
   dirChevron.name = 'avatar-direction-chevron';
   dirChevron.rotation.set(Math.PI / 2, 0, 0);
@@ -962,10 +982,12 @@ export function buildDelegateAvatarGroup(variant: DelegateAvatarVariant): Delega
     shadowDisc,
     gpsRing,
     gpsPulseRing,
+    xrayHaloRing,
     setLiveColor(isLive: boolean) {
       const hex = isLive ? 0xd83a2f : 0xc78b32;
       ringMat.color.setHex(hex);
       pulseMat.color.setHex(hex);
+      xrayMat.color.setHex(hex);
     },
     setHoverboardBlend(blend: number, elapsedSec: number) {
       const b = Math.max(0, Math.min(1, blend));
@@ -1006,6 +1028,8 @@ export function createDelegateAvatarCustomLayer(
   let state: DelegateAvatarState = { ...initialState };
   let currentLat = initialState.lat;
   let currentLng = initialState.lng;
+  let currentAltitudeM = initialState.altitudeM ?? 0;
+  let currentScale = initialState.indoors ? 0.72 : 1.0;
   let currentHeadingDeg = initialState.headingDeg ?? 0;
   let targetHeadingDeg = currentHeadingDeg;
   let stridePhase = 0;
@@ -1273,10 +1297,19 @@ export function createDelegateAvatarCustomLayer(
         (rig.gpsPulseRing.material as THREE.MeshBasicMaterial).opacity = (1 - pulseProg) * 0.42;
       }
 
+      // Smooth indoor scale (0.72x in narrow halls), elevation slab sync, and X-ray halo
+      const targetScale = state.indoors ? 0.72 : 1.0;
+      currentScale += (targetScale - currentScale) * (1 - Math.exp(-8.5 * dt));
+      rig.root.scale.setScalar(currentScale);
+      rig.xrayHaloRing.visible = Boolean(state.indoors);
+
+      const targetAlt = state.altitudeM ?? 0;
+      currentAltitudeM += (targetAlt - currentAltitudeM) * (1 - Math.exp(-8.5 * dt));
+
       rig.root.rotation.y = nextYawRad;
 
       // 4. Right-handed projection onto MapLibre Mercator coordinates (`det > 0`)
-      const avatarMatrix = buildAvatarMercatorMatrix(currentLng, currentLat, 0);
+      const avatarMatrix = buildAvatarMercatorMatrix(currentLng, currentLat, currentAltitudeM);
       const mat = args.defaultProjectionData?.mainMatrix ?? args.modelViewProjectionMatrix;
       const proj = new THREE.Matrix4().fromArray(mat as ArrayLike<number>);
       camera.projectionMatrix = proj.multiply(avatarMatrix);

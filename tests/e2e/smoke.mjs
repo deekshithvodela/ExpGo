@@ -316,7 +316,7 @@ async function main() {
     // Bottom-right 8 Buildings drawer -> verify compact 8-building list & Google Maps 3-state sheet
     await page.click('[data-testid="pogo-radar-trigger-btn"]');
     await page.waitForSelector('[data-testid="pogo-radar-drawer"]');
-    const radarItems = await page.$$eval('[data-testid="pogo-radar-drawer"] button.card', (els) =>
+    const radarItems = await page.$$eval('[data-testid="pogo-radar-drawer"] button.pogo-radar-row', (els) =>
       els.map((el) => el.textContent?.trim() ?? '')
     );
     if (radarItems.length !== 8) {
@@ -369,11 +369,6 @@ async function main() {
       if ((await page.locator('[data-testid="indoor-route-here-btn"]').count()) !== 0) {
         throw new Error('Expected indoor directions button to be removed');
       }
-      await page.click('[data-testid="map-rotate-btn"]');
-      if (!(await page.getAttribute('[data-testid="map-rotate-btn"]', 'class'))?.includes('active')) {
-        throw new Error('Expected map-rotate-btn to snap North');
-      }
-      await page.waitForSelector('[data-testid="pogo-webgl-stage"][data-bearing="0"]');
       await page.click('[data-testid="close-indoor-inspector-btn"]');
     }
     await assertNoHorizontalOverflow(page, 'Indoor Floor Selector (360px)');

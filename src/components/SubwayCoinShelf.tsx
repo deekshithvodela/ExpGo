@@ -250,9 +250,7 @@ export function SubwayCoinShelf({ items, emptyMessage, testIdPrefix }: SubwayCoi
               })}
 
               {Array.from({ length: emptySlots }).map((_, idx) => (
-                <div key={`empty-${rowIdx}-${idx}`} className="coin-slot-cell" aria-hidden="true">
-                  <div className="coin-empty-ring">+</div>
-                </div>
+                <div key={`empty-${rowIdx}-${idx}`} className="coin-slot-cell" aria-hidden="true" />
               ))}
             </div>
 
@@ -271,7 +269,6 @@ export function SubwayCoinShelf({ items, emptyMessage, testIdPrefix }: SubwayCoi
                   title={`${item.title} — ${item.subtitle}`}
                 >
                   <span className="coin-plate-title">{item.title}</span>
-                  <span className="coin-plate-sub">{item.subtitle}</span>
                 </button>
               ))}
               {Array.from({ length: emptySlots }).map((_, idx) => (

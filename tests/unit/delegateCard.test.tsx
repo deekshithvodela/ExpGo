@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { SubwayCoinShelf, pickCoinEmblem, type SubwayCoinItem } from '../../src/components/SubwayCoinShelf';
+import { getCurrentlyHappeningLabel } from '../../src/data/kritiItinerary';
 import { parseDelegateCardFields, resolveDelegateCardVariant } from '../../src/utils/delegateCard';
 
 describe('Delegate Collector Card Helpers', () => {
@@ -104,5 +105,17 @@ describe('SubwayCoinShelf Component', () => {
   it('renders fallback empty message when no items are present', () => {
     render(<SubwayCoinShelf items={[]} emptyMessage="No coins unlocked." testIdPrefix="empty" />);
     expect(screen.getByText('No coins unlocked.')).toBeInTheDocument();
+  });
+
+  it('computes live itinerary label with --- idle fallback and overlap count', () => {
+    const schedule = [
+      { id: 's1', title: 'Inauguration', startIso: '2027-01-08T09:00:00+05:30', endIso: '2027-01-08T10:30:00+05:30' },
+      { id: 's2', title: 'ECG Quiz', startIso: '2027-01-08T10:00:00+05:30', endIso: '2027-01-08T11:30:00+05:30' },
+    ];
+    expect(getCurrentlyHappeningLabel(Date.parse('2027-01-08T08:00:00+05:30'), schedule)).toBe('---');
+    expect(getCurrentlyHappeningLabel(Date.parse('2027-01-08T09:30:00+05:30'), schedule)).toBe('Inauguration');
+    expect(getCurrentlyHappeningLabel(Date.parse('2027-01-08T10:15:00+05:30'), schedule)).toBe('Inauguration · +1');
+    expect(getCurrentlyHappeningLabel(Date.parse('2027-01-08T12:00:00+05:30'), schedule)).toBe('---');
+    expect(getCurrentlyHappeningLabel(Date.now())).toBe('---');
   });
 });

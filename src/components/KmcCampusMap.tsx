@@ -10,7 +10,7 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 
 setWorkerUrl(maplibreWorkerUrl);
 import { APIProvider, Map as GoogleMap, Marker, useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
-import { Building2, ChevronDown, ChevronUp, Maximize2, Minimize2, ArrowLeft, Compass, Crosshair, Filter, Flame, Layers, MapPin, Navigation2, RefreshCw, X } from 'lucide-react';
+import { Building2, ChevronDown, ChevronUp, Maximize2, Minimize2, ArrowLeft, Crosshair, MapPin, Navigation2, RefreshCw, X } from 'lucide-react';
 import type { MapCategory, MapLocation } from '../types/domain';
 import {
   MAX_VALID_CAMPUS_GPS_ACCURACY_M,
@@ -20,7 +20,11 @@ import {
   useCampusNavigation,
   type RawGpsSample,
 } from '../hooks/useCampusNavigation';
-import { projectPointToNearestRoadSegment, type InAppRouteResult } from '../utils/campusRouter';
+import {
+  isPointInsidePolygon,
+  projectPointToNearestRoadSegment,
+  type InAppRouteResult,
+} from '../utils/campusRouter';
 import {
   createDelegateAvatarCustomLayer,
   setDelegateAvatarState,
@@ -342,8 +346,8 @@ function GoogleVectorNavStage({
 // 2. Hardware-Accelerated 3D WebGL MapLibre Stage (Zero-Key Sandbox Engine)
 // ---------------------------------------------------------------------------
 const OVERVIEW_2D_FIT_BOUNDS: [[number, number], [number, number]] = [
-  [79.5858, 17.9944],
-  [79.5952, 18.0050],
+  [79.5872, 17.9968],
+  [79.5944, 18.0040],
 ];
 
 const CAMPUS_OVERVIEW_LABEL_META: Record<string, { compact: string; priority: number }> = {
@@ -494,6 +498,28 @@ function buildIndoorPreviewGeoJson() {
 }
 
 const INDOOR_PREVIEW_GEOJSON = buildIndoorPreviewGeoJson();
+
+/** Return the enclosing building name if `pt` falls inside a KMC building footprint polygon. */
+function findEnclosingCampusBuilding(pt: { lat: number; lng: number }): string | null {
+  for (const feat of KMC_CAMPUS_BUILDINGS_GEOJSON.features) {
+    const geom = feat.geometry as { type?: string; coordinates?: unknown };
+    const name = String((feat.properties as { name?: string })?.name ?? '');
+    if (!name) continue;
+    if (geom.type === 'Polygon' && Array.isArray(geom.coordinates)) {
+      const outer = geom.coordinates[0] as ReadonlyArray<readonly [number, number]> | undefined;
+      if (outer && outer.length >= 4 && isPointInsidePolygon(pt.lng, pt.lat, outer)) {
+        return name;
+      }
+    } else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates)) {
+      for (const poly of geom.coordinates as Array<Array<ReadonlyArray<readonly [number, number]>>>) {
+        if (poly[0] && poly[0].length >= 4 && isPointInsidePolygon(pt.lng, pt.lat, poly[0])) {
+          return name;
+        }
+      }
+    }
+  }
+  return null;
+}
 
 /** Toggle flat 2D campus extrusions, translucent interactive shells, & multi-tier tree heights. */
 function applyCampusOverview2dStyle(map: MapLibreMap, is2d: boolean): void {
@@ -695,11 +721,12 @@ function MapLibre3DStage({
         maxPitch: 78,
         canvasContextAttributes: { alpha: true, antialias: true },
         maxBounds: [
-          [79.5848, 17.9936],
-          [79.5980, 18.0062],
+          [79.568, 17.977],
+          [79.615, 18.024],
         ],
         pitch: overview2dMode ? 0 : tilt67 ? TPP_DEFAULT_PITCH : 0,
         bearing: overview2dMode ? 0 : headingDeg,
+        dragPan: { linearity: 0.12, maxSpeed: 1120, deceleration: 2000 },
         dragRotate: true,
         touchZoomRotate: true,
         pitchWithRotate: true,
@@ -1332,8 +1359,8 @@ function MapLibre3DStage({
 
         const lines = displayText.split('\n');
         const maxChars = Math.max(...lines.map((line) => line.length));
-        const estW = maxChars * (compactMode ? 5.1 : 5.7) + 12;
-        const estH = lines.length * (compactMode ? 10.5 : 12) + 6;
+        const estW = maxChars * (compactMode ? 4.3 : 5.7) + (compactMode ? 6 : 12);
+        const estH = lines.length * (compactMode ? 9.5 : 12) + (compactMode ? 4 : 6);
         const proj = map.project([entry.lng, entry.lat]);
 
         let xShift = 0;
@@ -1346,7 +1373,7 @@ function MapLibre3DStage({
 
         const cx = proj.x + xShift;
         const cy = proj.y;
-        const margin = compactMode ? 3 : 2;
+        const margin = compactMode ? 1 : 2;
         const overlaps = campusPlacedBoxes.some(
           (b) =>
             !(
@@ -1404,8 +1431,8 @@ function MapLibre3DStage({
       if (!modifierOrbitState) return;
       const dx = ev.clientX - modifierOrbitState.startX;
       const dy = ev.clientY - modifierOrbitState.startY;
-      const nextBearing = modifierOrbitState.startBearing + dx * 0.45;
-      const nextPitch = Math.max(0, Math.min(78, modifierOrbitState.startPitch - dy * 0.35));
+      const nextBearing = modifierOrbitState.startBearing + dx * 0.36;
+      const nextPitch = Math.max(0, Math.min(78, modifierOrbitState.startPitch - dy * 0.28));
       map.jumpTo({ bearing: nextBearing, pitch: nextPitch });
     };
     const onPointerUp = () => {
@@ -1433,6 +1460,9 @@ function MapLibre3DStage({
         : null;
     if (resizeObs) resizeObs.observe(el);
 
+    // Reduce zoom sensitivity to 80% of MapLibre defaults for smoother exploration
+    map.scrollZoom.setZoomRate(1 / 125);
+    map.scrollZoom.setWheelZoomRate(1 / 562.5);
     mapRef.current = map;
 
     return () => {
@@ -1481,7 +1511,7 @@ function MapLibre3DStage({
           pitch: tilt67 ? TPP_DEFAULT_PITCH : 0,
           bearing: headingDeg,
           padding: pad,
-          duration: 380,
+          duration: 475,
         });
       }
       syncMarkerAltitudesRef.current();
@@ -1509,7 +1539,7 @@ function MapLibre3DStage({
       ...(!overview2dMode && tiltChanged ? { pitch: tilt67 ? TPP_DEFAULT_PITCH : 0 } : {}),
       ...(headingChanged ? { bearing: overview2dMode && headingDeg !== 0 ? 0 : headingDeg } : {}),
       ...(zoomChanged ? { zoom: zoomLevel } : {}),
-      duration: 320,
+      duration: 400,
     });
   }, [tilt67, headingDeg, headingCommandNonce, zoomLevel, zoomCommandNonce, overview2dMode]);
 
@@ -1527,7 +1557,7 @@ function MapLibre3DStage({
     lastRecenterNonceRef.current = recenterNonce;
     if (overview2dMode) {
       if (recenterTriggered) {
-        fitCampusOverview2d(map, containerRef.current?.clientWidth ?? 1024, 360);
+        fitCampusOverview2d(map, containerRef.current?.clientWidth ?? 1024, 450);
       }
       return;
     }
@@ -1542,7 +1572,7 @@ function MapLibre3DStage({
         : isHighSpeed && !pickerMode
           ? { zoom: Math.min(map.getZoom(), 19.0) }
           : {}),
-      duration: targetChanged || recenterTriggered ? 420 : 300,
+      duration: targetChanged || recenterTriggered ? 525 : 375,
     });
   }, [recenterNonce, activeTarget?.id, delegatePos.lat, delegatePos.lng, delegateSource, delegateSpeedMps, followUser, overview2dMode, pickerMode]);
 
@@ -1865,7 +1895,9 @@ function MapLibre3DStage({
       delegateSource === 'gps_on_campus' || delegateSource === 'manual_anchor';
     const dotColor = isLiveBody ? '#d83a2f' : '#c78b32';
     const show3dDoll = !overview2dMode && !pickerMode;
-    const roadSnap = show3dDoll ? projectPointToNearestRoadSegment(delegatePos, 14) : null;
+    const enclosingBuilding = show3dDoll ? findEnclosingCampusBuilding(delegatePos) : null;
+    const isIndoors = Boolean(enclosingBuilding);
+    const roadSnap = show3dDoll && !isIndoors ? projectPointToNearestRoadSegment(delegatePos, 14) : null;
     const dollPos = roadSnap && roadSnap.snapped ? { lat: roadSnap.lat, lng: roadSnap.lng } : delegatePos;
     const dollHeading =
       typeof userHeadingDeg === 'number' && Number.isFinite(userHeadingDeg)
@@ -1873,12 +1905,35 @@ function MapLibre3DStage({
         : roadSnap?.snapped
           ? roadSnap.roadBearingDeg
           : null;
+    const activeBuildingCfg = activeIndoorBuildingId ? INDOOR_BUILDINGS[activeIndoorBuildingId] : null;
+    const avatarAltitudeM =
+      isIndoors &&
+      activeIndoorFloor !== null &&
+      activeBuildingCfg &&
+      enclosingBuilding === activeBuildingCfg.osmFeatureName
+        ? FLOOR_ELEVATION_CONFIG[activeIndoorFloor].baseM
+        : 0;
+
+    if (map.getLayer('buildings-3d-interactive')) {
+      if (!overview2dMode && !pickerMode && enclosingBuilding) {
+        map.setPaintProperty('buildings-3d-interactive', 'fill-extrusion-opacity', [
+          'case',
+          ['==', ['get', 'name'], enclosingBuilding],
+          0.3,
+          0.85,
+        ]);
+      } else {
+        map.setPaintProperty('buildings-3d-interactive', 'fill-extrusion-opacity', overview2dMode ? 0.92 : 0.85);
+      }
+    }
 
     avatarStateRef.current = {
       lat: dollPos.lat,
       lng: dollPos.lng,
       headingDeg: dollHeading,
       speedMps: delegateSpeedMps ?? null,
+      altitudeM: avatarAltitudeM,
+      indoors: isIndoors,
       variant: avatarVariant,
       isLive: isLiveBody,
       visible: show3dDoll,
@@ -1962,7 +2017,7 @@ function MapLibre3DStage({
         core.style.display = hideDomDot ? 'none' : 'block';
       }
     }
-  }, [delegatePos.lat, delegatePos.lng, delegateSource, delegateSpeedMps, userHeadingDeg, overview2dMode, pickerMode, avatarVariant]);
+  }, [delegatePos.lat, delegatePos.lng, delegateSource, delegateSpeedMps, userHeadingDeg, overview2dMode, pickerMode, avatarVariant, activeIndoorBuildingId, activeIndoorFloor]);
 
   // Sync Campus Beacons, Block IDs & Survey Overlays
   useEffect(() => {
@@ -3036,8 +3091,6 @@ export function KmcCampusMap({
   const googleMapId = import.meta.env.VITE_GOOGLE_MAPS_MAP_ID as string | undefined;
   const googleMapsConfigured = Boolean(apiKey && !apiKey.includes('your-restricted-google-maps'));
 
-  const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [filterOpen, setFilterOpen] = useState<boolean>(false);
   const [radarOpen, setRadarOpen] = useState<boolean>(false);
   const [tilt67, setTilt67] = useState<boolean>(!pickerMode || allow3DPicker);
   const [zoomLevel, setZoomLevel] = useState<number>(pickerMode ? 17.5 : TPP_DEFAULT_ZOOM);
@@ -3052,8 +3105,6 @@ export function KmcCampusMap({
   const [inspectedIndoorPoi, setInspectedIndoorPoi] = useState<IndoorRoomPoi | null>(null);
   const [selectedBuildingTag, setSelectedBuildingTag] = useState<CampusBuildingNavTarget | null>(null);
   const [directionsState, setDirectionsState] = useState<'minimized' | 'peek' | 'expanded'>('peek');
-  const [manualHeading, setManualHeading] = useState<number | null>(null);
-  const [headingCommandNonce, setHeadingCommandNonce] = useState<number>(0);
   const [webglFailed, setWebglFailed] = useState<boolean>(false);
   const [googleSteps, setGoogleSteps] = useState<Array<{ instruction: string; distanceMeters: number }> | null>(null);
   const hasAutoCenteredRef = useRef<boolean>(false);
@@ -3062,10 +3113,8 @@ export function KmcCampusMap({
 
   const filteredLocations = useMemo(() => {
     if (hideLocations) return [];
-    if (selectedCategory === 'all') return locations;
-    if (selectedCategory === 'hotspots') return locations.filter((l) => l.is_hotspot);
-    return locations.filter((l) => l.category_id === selectedCategory);
-  }, [locations, selectedCategory, hideLocations]);
+    return locations;
+  }, [locations, hideLocations]);
 
   const {
     viewMode,
@@ -3161,7 +3210,7 @@ export function KmcCampusMap({
   }, [activeTarget?.id]);
 
   // Camera bearing stays strictly manual/static; gyroscope & course heading only rotate the character.
-  const effectiveHeading = manualHeading ?? DEFAULT_CAMPUS_BEARING_DEG;
+  const effectiveHeading = DEFAULT_CAMPUS_BEARING_DEG;
 
   const activeSteps = googleSteps && googleSteps.length > 0 ? googleSteps : inAppRoute?.steps ?? [];
   const nextStep = activeSteps[0] ?? null;
@@ -3285,30 +3334,30 @@ export function KmcCampusMap({
               <button
                 type="button"
                 className={`btn ${viewMode === 'pokemon_nav' ? 'btn-primary' : 'btn-ghost'}`}
-                style={{ padding: '0.3rem 0.56rem', fontSize: '0.73rem' }}
+                style={{ padding: '0.28rem 0.62rem', fontSize: '0.73rem', fontWeight: 800, letterSpacing: '0.03em' }}
                 onClick={() => {
                   setViewMode('pokemon_nav');
                   setTilt67(true);
                 }}
                 aria-label="3D Nav"
-                title="3D Nav"
+                title="3D View"
                 data-testid="map-mode-pogo-btn"
               >
-                <Compass size={15} />
+                3D
               </button>
               <button
                 type="button"
                 className={`btn ${viewMode === 'zoomed_overview' ? 'btn-primary' : 'btn-ghost'}`}
-                style={{ padding: '0.3rem 0.56rem', fontSize: '0.73rem' }}
+                style={{ padding: '0.28rem 0.62rem', fontSize: '0.73rem', fontWeight: 800, letterSpacing: '0.03em' }}
                 onClick={() => {
                   setViewMode('zoomed_overview');
                   setTilt67(false);
                 }}
                 aria-label="Overview"
-                title="Overview"
+                title="2D Overview"
                 data-testid="map-mode-overview-btn"
               >
-                <Layers size={15} />
+                2D
               </button>
               {onToggleFullScreen && (
                 <button
@@ -3325,63 +3374,9 @@ export function KmcCampusMap({
               )}
             </div>
           </div>
-
-          {!pickerMode && (
-            <button
-              type="button"
-              className={`btn ${filterOpen ? 'btn-primary' : 'btn-ghost'}`}
-              style={{ padding: '0.28rem 0.5rem', fontSize: '0.74rem', flexShrink: 0 }}
-              onClick={() => setFilterOpen((v) => !v)}
-              title="Filter categories"
-            >
-              <Filter size={13} />
-            </button>
-          )}
         </div>
 
         {studioHeaderActions}
-
-        {/* Clean Popover Category Filter (zero horizontal scrollbar) */}
-        {filterOpen && (
-          <div
-            className="card"
-            style={{
-              display: 'flex',
-              flexWrap: 'wrap',
-              gap: '0.35rem',
-              padding: '0.5rem',
-              background: 'var(--bg-panel)',
-            }}
-          >
-            <button
-              type="button"
-              className={`btn ${selectedCategory === 'all' ? 'btn-primary' : ''}`}
-              style={{ padding: '0.24rem 0.55rem', fontSize: '0.72rem' }}
-              onClick={() => { setSelectedCategory('all'); setFilterOpen(false); }}
-            >
-              All ({locations.length})
-            </button>
-            <button
-              type="button"
-              className={`btn ${selectedCategory === 'hotspots' ? 'btn-primary' : ''}`}
-              style={{ padding: '0.24rem 0.55rem', fontSize: '0.72rem' }}
-              onClick={() => { setSelectedCategory('hotspots'); setFilterOpen(false); }}
-            >
-              <Flame size={12} /> Hotspots
-            </button>
-            {categories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                className={`btn ${selectedCategory === cat.id ? 'btn-primary' : ''}`}
-                style={{ padding: '0.24rem 0.55rem', fontSize: '0.72rem' }}
-                onClick={() => { setSelectedCategory(cat.id); setFilterOpen(false); }}
-              >
-                {cat.label}
-              </button>
-            ))}
-          </div>
-        )}
 
         {pickerMode && (
           <div
@@ -3884,19 +3879,6 @@ export function KmcCampusMap({
         >
           <Crosshair size={16} />
         </button>
-        <button
-          type="button"
-          className={`pogo-rail-btn ${manualHeading === 0 ? 'active' : ''}`}
-          title="Point Map North (0°)"
-          aria-label="Point map north"
-          onClick={() => {
-            setManualHeading(0);
-            setHeadingCommandNonce((n) => n + 1);
-          }}
-          data-testid="map-rotate-btn"
-        >
-          <Compass size={16} />
-        </button>
         {!pickerMode && (
           <>
             <button
@@ -4026,7 +4008,6 @@ export function KmcCampusMap({
               tilt67={is2DOverview ? false : tilt67}
               overview2dMode={is2DOverview}
               headingDeg={is2DOverview ? 0 : effectiveHeading}
-              headingCommandNonce={headingCommandNonce}
               zoomLevel={zoomLevel}
               zoomCommandNonce={zoomCommandNonce}
               recenterNonce={recenterNonce}
@@ -4226,49 +4207,55 @@ export function KmcCampusMap({
         </div>
       )}
 
-      {/* Nearby Campus Buildings Drawer (Compact Building-Only List, No Indoor Rooms) */}
+      {/* Nearby Campus Buildings Drawer (Clean Minimal Divider List) */}
       {radarOpen && !pickerMode && (
         <div className="pogo-radar-drawer" data-testid="pogo-radar-drawer">
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.32rem' }}>
-            <strong style={{ fontSize: '0.78rem' }}>KMC Campus Buildings</strong>
-            <button type="button" className="btn btn-ghost" style={{ padding: '0.1rem 0.3rem' }} onClick={() => setRadarOpen(false)}>
-              <X size={13} />
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', paddingBottom: '0.4rem', borderBottom: '1px solid rgba(255,255,255,0.08)', marginBottom: '0.1rem' }}>
+            <strong style={{ fontSize: '0.8rem', letterSpacing: '0.02em', color: '#f4eee0' }}>Campus Buildings</strong>
+            <button type="button" className="btn btn-ghost" style={{ padding: '0.15rem 0.3rem' }} onClick={() => setRadarOpen(false)} aria-label="Close buildings list">
+              <X size={14} />
             </button>
           </div>
-          <div style={{ display: 'grid', gap: '0.26rem' }}>
-            {KMC_DROPDOWN_BUILDINGS.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                className="card"
-                data-testid={`radar-building-${b.slug}`}
-                style={{
-                  padding: '0.36rem 0.5rem',
-                  textAlign: 'left',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  color: 'var(--text-primary)',
-                  borderLeft: activeTarget?.id === b.id ? '3px solid var(--accent-crimson)' : undefined,
-                }}
-                onClick={() => handleNavigateToBuilding(b)}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: '0.74rem', lineHeight: 1.15 }}>{b.name}</div>
-                  <div style={{ fontSize: '0.62rem', color: 'var(--text-muted)', lineHeight: 1.2 }}>
-                    {b.subtitle}
-                  </div>
-                </div>
-                <span
-                  className="badge badge-crimson"
-                  style={{ fontSize: '0.58rem', padding: '0.14rem 0.38rem', flexShrink: 0 }}
+          <div className="pogo-radar-list">
+            {KMC_DROPDOWN_BUILDINGS.map((b) => {
+              const isSelected = activeTarget?.id === b.id;
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  className={`pogo-radar-row ${isSelected ? 'active' : ''}`}
+                  data-testid={`radar-building-${b.slug}`}
+                  onClick={() => handleNavigateToBuilding(b)}
                 >
-                  Directions
-                </span>
-              </button>
-            ))}
+                  <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+                    {isSelected && (
+                      <span
+                        aria-hidden="true"
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: '50%',
+                          background: 'var(--accent-crimson)',
+                          flexShrink: 0,
+                        }}
+                      />
+                    )}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {b.name}
+                    </span>
+                  </span>
+                  <Navigation2
+                    size={13}
+                    fill="var(--accent-crimson)"
+                    style={{
+                      color: 'var(--accent-crimson)',
+                      transform: 'rotate(45deg)',
+                      flexShrink: 0,
+                    }}
+                  />
+                </button>
+              );
+            })}
           </div>
         </div>
       )}
