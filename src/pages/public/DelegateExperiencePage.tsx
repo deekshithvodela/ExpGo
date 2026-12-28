@@ -539,7 +539,7 @@ export function DelegateExperiencePage() {
                   onClick={() => setActiveTab('events')}
                   data-testid="delegate-tab-events"
                 >
-                  <Calendar size={14} />
+                  <Calendar size={13} />
                   <span>Events</span>
                   <span className="delegate-seg-count">
                     {experience.delegate.registered_events.length}
@@ -553,7 +553,7 @@ export function DelegateExperiencePage() {
                   onClick={() => setActiveTab('stamps')}
                   data-testid="delegate-tab-stamps"
                 >
-                  <Award size={14} />
+                  <Award size={13} />
                   <span>Stamps</span>
                   <span className="delegate-seg-count">
                     {experience.collected_stamps.length}/{Math.max(allStamps.length, experience.collected_stamps.length)}
@@ -567,7 +567,7 @@ export function DelegateExperiencePage() {
                   onClick={() => setActiveTab('leaderboard')}
                   data-testid="delegate-tab-leaderboard"
                 >
-                  <Trophy size={14} />
+                  <Trophy size={13} />
                   <span>Ranks</span>
                 </button>
               </div>
@@ -630,13 +630,18 @@ export function DelegateExperiencePage() {
                     >
                       <input
                         className="input mono"
-                        style={{ flex: '1 1 160px' }}
+                        style={{ flex: '1 1 150px', padding: '0.42rem 0.6rem', fontSize: '0.8rem' }}
                         placeholder="Stamp claim code (e.g., KMC2026)"
                         value={stampCodeInput}
                         onChange={(e) => setStampCodeInput(e.target.value.toUpperCase())}
                         data-testid="delegate-stamp-code-input"
                       />
-                      <button type="submit" className="btn btn-primary" data-testid="delegate-stamp-code-btn">
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        style={{ padding: '0.42rem 0.7rem', fontSize: '0.78rem' }}
+                        data-testid="delegate-stamp-code-btn"
+                      >
                         Redeem Stamp
                       </button>
                     </form>
@@ -668,14 +673,18 @@ export function DelegateExperiencePage() {
                             </span>
                             <input
                               className="input mono"
-                              style={{ flex: '1 1 130px' }}
+                              style={{ flex: '1 1 130px', padding: '0.42rem 0.6rem', fontSize: '0.8rem' }}
                               placeholder="Clue code"
                               value={clueInputs[act.id] ?? ''}
                               onChange={(e) =>
                                 setClueInputs((prev) => ({ ...prev, [act.id]: e.target.value }))
                               }
                             />
-                            <button type="submit" className="btn btn-primary">
+                            <button
+                              type="submit"
+                              className="btn btn-primary"
+                              style={{ padding: '0.42rem 0.7rem', fontSize: '0.78rem' }}
+                            >
                               Claim
                             </button>
                           </form>
@@ -687,61 +696,50 @@ export function DelegateExperiencePage() {
               )}
 
               {activeTab === 'leaderboard' && (
-                <div className="card" style={{ padding: '1rem' }} data-testid="delegate-panel-leaderboard">
-                  <div
-                    className="cabinet-section-head"
-                    style={{ flexWrap: 'wrap' }}
-                  >
-                    <div className="cabinet-section-title">
-                      <Trophy size={15} color="var(--accent-crimson)" />
-                      <span>KRITI Leaderboard</span>
+                <div className="card" style={{ padding: '0.78rem 0.85rem' }} data-testid="delegate-panel-leaderboard">
+                  <div className="cabinet-section-head cabinet-section-head-compact">
+                    <div className="cabinet-section-title" style={{ fontSize: '0.84rem' }}>
+                      <Trophy size={14} color="var(--accent-crimson)" />
+                      <span>Leaderboard</span>
                     </div>
                     <select
-                      className="select"
-                      style={{ width: 'auto', maxWidth: '100%' }}
+                      className="leaderboard-select"
+                      aria-label="Leaderboard category"
                       value={leaderboardCat}
                       onChange={(e) => setLeaderboardCat(e.target.value)}
+                      data-testid="leaderboard-category-select"
                     >
                       <option value="overall">Overall XP</option>
                       <option value="mini-games">Mini-Games</option>
-                      <option value="speed-trials">Timed Trials (Fastest)</option>
+                      <option value="speed-trials">Speed Trials</option>
                       <option value="treasure-hunt">Treasure Hunt</option>
                     </select>
                   </div>
                   {leaderboard.length === 0 ? (
-                    <p style={{ color: 'var(--text-muted)', fontSize: '0.84rem', margin: 0 }}>
+                    <p style={{ color: 'var(--text-muted)', fontSize: '0.8rem', margin: '0.4rem 0 0.1rem' }}>
                       No scores recorded in this category yet.
                     </p>
                   ) : (
-                    <div style={{ display: 'grid', gap: '0.45rem' }}>
+                    <div className="leaderboard-list">
                       {leaderboard.map((row) => {
                         const isSelf = row.kriti_delegate_id === experience.delegate.kriti_delegate_id;
+                        const isSpeedTrial = leaderboardCat === 'speed-trials';
+                        const metricText = isSpeedTrial
+                          ? row.best_time_ms != null
+                            ? formatDurationMs(row.best_time_ms)
+                            : '—'
+                          : `${row.total_points} XP`;
                         return (
                           <div
                             key={row.kriti_delegate_id}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              padding: '0.55rem 0.7rem',
-                              borderRadius: '4px',
-                              background: 'var(--bg-elevated)',
-                              borderLeft: isSelf ? '3px solid var(--accent-crimson)' : '3px solid transparent',
-                            }}
+                            className={`leaderboard-row${isSelf ? ' is-self' : ''}`}
+                            data-testid={`leaderboard-row-${row.rank}`}
                           >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
-                              <span className="badge badge-cream">#{row.rank}</span>
-                              <div>
-                                <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>{row.full_name}</div>
-                                <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
-                                  {row.institution} • {row.stamp_count} stamps
-                                </div>
-                              </div>
-                            </div>
-                            <strong style={{ color: 'var(--text-primary)' }}>
-                              {row.best_time_ms ? `${formatDurationMs(row.best_time_ms)} • ` : ''}
-                              {row.total_points} XP
-                            </strong>
+                            <span className={`leaderboard-rank${row.rank === 1 ? ' is-top' : ''}`}>
+                              {row.rank}
+                            </span>
+                            <span className="leaderboard-name">{row.full_name}</span>
+                            <span className="leaderboard-score">{metricText}</span>
                           </div>
                         );
                       })}

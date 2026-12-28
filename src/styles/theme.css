@@ -1056,8 +1056,8 @@ body.map-overscroll-lock {
 .delegate-seg-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.35rem;
-  padding: 0.3rem;
+  gap: 0.25rem;
+  padding: 0.22rem;
   background: #121211;
   border: 1px solid var(--border-subtle);
   border-radius: 7px;
@@ -1067,14 +1067,14 @@ body.map-overscroll-lock {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  padding: 0.54rem 0.4rem;
+  padding: 0.4rem 0.32rem;
   border-radius: 5px;
-  font-size: 0.78rem;
+  font-size: 0.73rem;
   font-weight: 700;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.35rem;
+  gap: 0.26rem;
   cursor: pointer;
   white-space: nowrap;
   min-width: 0;
@@ -1095,8 +1095,8 @@ body.map-overscroll-lock {
 
 .delegate-seg-count {
   font-family: var(--font-mono);
-  font-size: 0.66rem;
-  padding: 0.08rem 0.34rem;
+  font-size: 0.62rem;
+  padding: 0.06rem 0.3rem;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.06);
   color: #d3ccbb;
@@ -1117,6 +1117,13 @@ body.map-overscroll-lock {
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.cabinet-section-head-compact {
+  flex-wrap: nowrap;
+  gap: 0.5rem;
+  padding-bottom: 0.48rem;
+  margin-bottom: 0.25rem;
+}
+
 .cabinet-section-title {
   display: flex;
   align-items: center;
@@ -1125,6 +1132,83 @@ body.map-overscroll-lock {
   font-weight: 800;
   letter-spacing: 0.02em;
   color: #f1ead8;
+  white-space: nowrap;
+}
+
+.leaderboard-select {
+  width: auto;
+  max-width: 145px;
+  flex-shrink: 0;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  color: var(--text-primary);
+  padding: 0.28rem 0.5rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.leaderboard-select:focus {
+  outline: none;
+  border-color: var(--accent-crimson);
+}
+
+.leaderboard-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.leaderboard-row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  padding: 0.52rem 0.4rem;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.leaderboard-row:last-child {
+  border-bottom: none;
+}
+
+.leaderboard-row.is-self {
+  background: rgba(216, 58, 47, 0.08);
+  box-shadow: inset 2px 0 0 var(--accent-crimson);
+  border-radius: 2px;
+}
+
+.leaderboard-rank {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  min-width: 1.4rem;
+  text-align: center;
+  flex-shrink: 0;
+  color: #b5ad9c;
+}
+
+.leaderboard-rank.is-top {
+  color: #f2857b;
+}
+
+.leaderboard-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #f3ede0;
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.leaderboard-score {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .collector-pass-wrap {
