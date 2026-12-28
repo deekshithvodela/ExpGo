@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  LngLat,
   Map as MapLibreMap,
   Marker as MapLibreMarker,
   setWorkerUrl,
@@ -25,6 +26,12 @@ import {
   projectPointToNearestRoadSegment,
   type InAppRouteResult,
 } from '../utils/campusRouter';
+import {
+  constrainKmcCenter,
+  MAP_MAX_ZOOM,
+  NAV_3D_MIN_ZOOM,
+  OVERVIEW_2D_MIN_ZOOM,
+} from '../utils/campusPanBounds';
 import {
   createDelegateAvatarCustomLayer,
   setDelegateAvatarState,
@@ -716,14 +723,18 @@ function MapLibre3DStage({
         container: el,
         center: [delegatePos.lng, delegatePos.lat],
         zoom: zoomLevel,
-        minZoom: 13.8,
-        maxZoom: 21.0,
+        minZoom: overview2dMode ? OVERVIEW_2D_MIN_ZOOM : NAV_3D_MIN_ZOOM,
+        maxZoom: MAP_MAX_ZOOM,
         maxPitch: 78,
         canvasContextAttributes: { alpha: true, antialias: true },
-        maxBounds: [
-          [79.568, 17.977],
-          [79.615, 18.024],
-        ],
+        transformConstrain: (lngLat, zoom) => {
+          const next = constrainKmcCenter(lngLat.lng, lngLat.lat, zoom, overview2dRef.current);
+          const center =
+            next.lng === lngLat.lng && next.lat === lngLat.lat
+              ? lngLat
+              : new LngLat(next.lng, next.lat);
+          return { center, zoom: next.zoom };
+        },
         pitch: overview2dMode ? 0 : tilt67 ? TPP_DEFAULT_PITCH : 0,
         bearing: overview2dMode ? 0 : headingDeg,
         dragPan: { linearity: 0.12, maxSpeed: 1120, deceleration: 2000 },
@@ -1400,8 +1411,20 @@ function MapLibre3DStage({
       if (el.dataset.bearing !== roundedBearing) {
         el.dataset.bearing = roundedBearing;
       }
+      const roundedZoom = map.getZoom().toFixed(2);
+      if (el.dataset.zoom !== roundedZoom) {
+        el.dataset.zoom = roundedZoom;
+      }
+      const centerNow = map.getCenter();
+      const centerKey = `${centerNow.lat.toFixed(6)},${centerNow.lng.toFixed(6)}`;
+      if (el.dataset.center !== centerKey) {
+        el.dataset.center = centerKey;
+      }
     };
+    const initialCenter = map.getCenter();
     el.dataset.bearing = String(Math.round(map.getBearing()));
+    el.dataset.zoom = map.getZoom().toFixed(2);
+    el.dataset.center = `${initialCenter.lat.toFixed(6)},${initialCenter.lng.toFixed(6)}`;
     syncMarkerAltitudesRef.current = syncMarkerAltitudes;
     map.on('move', syncMarkerAltitudes);
 
@@ -1496,6 +1519,7 @@ function MapLibre3DStage({
     lastOverview2dRef.current = overview2dMode;
 
     const applyMode = () => {
+      map.setMinZoom(overview2dMode ? OVERVIEW_2D_MIN_ZOOM : NAV_3D_MIN_ZOOM);
       applyCampusOverview2dStyle(map, overview2dMode);
       setJunctionSignageVisible(map, !overview2dMode && !pickerMode);
       if (overview2dMode) {
@@ -1507,7 +1531,7 @@ function MapLibre3DStage({
         map.setPadding(pad);
         map.easeTo({
           center: [delegatePos.lng, delegatePos.lat],
-          zoom: zoomLevel,
+          zoom: Math.max(NAV_3D_MIN_ZOOM, zoomLevel),
           pitch: tilt67 ? TPP_DEFAULT_PITCH : 0,
           bearing: headingDeg,
           padding: pad,

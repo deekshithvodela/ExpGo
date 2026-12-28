@@ -23,6 +23,19 @@ import {
   KMC_JUNCTION_SIGNBOARDS,
   buildJunctionSignboardMesh,
 } from '../../src/utils/junctionSignage3dLayer';
+import {
+  KMC_TURF_CENTER_LAT,
+  KMC_TURF_CENTER_LNG,
+  MAP_MAX_ZOOM,
+  MAX_PAN_HALF_U_M,
+  MAX_PAN_HALF_V_M,
+  NAV_3D_MIN_ZOOM,
+  OVERVIEW_2D_MIN_ZOOM,
+  campusUVToLngLat,
+  constrainKmcCenter,
+  getCampusPanHalfExtents,
+  lngLatToCampusUV,
+} from '../../src/utils/campusPanBounds';
 import { Matrix4 } from 'three';
 import {
   KALA_THORANAM_COORDS,
@@ -308,6 +321,108 @@ describe('KMC Campus GeoJSON & Landmark Integrity', () => {
       expect(mesh.getObjectByName(`${spec.id}-post-l`)).toBeDefined();
       expect(mesh.getObjectByName(`${spec.id}-post-r`)).toBeDefined();
     }
+  });
+});
+
+describe('KMC rotated zoom-scaled pan bounds', () => {
+  it('keeps key landmarks reachable without jump and preserves exact in-bounds coordinates', () => {
+    const streetLandmarks: Array<[string, number, number]> = [
+      ['Main Gate apex', 17.9975703, 79.5887762],
+      ['Kala Thoranam', 17.99736, 79.5888],
+      ['MGMSS', 17.99585, 79.59225],
+      ['Ladies Hostel', 18.0021634, 79.5895928],
+      ['Cricket Ground', 18.002721, 79.591042],
+      ['Boys & Rayudu Hostel', 18.001901, 79.592445],
+      ['Nursing College', 17.99891, 79.593201],
+      ['PMSSY', 18.000028, 79.588706],
+    ];
+    for (const [, lat, lng] of streetLandmarks) {
+      const res3d = constrainKmcCenter(lng, lat, 20.0, false);
+      expect(res3d.lng).toBe(lng);
+      expect(res3d.lat).toBe(lat);
+      expect(res3d.zoom).toBe(20.0);
+
+      const res2d = constrainKmcCenter(lng, lat, 20.0, true);
+      expect(res2d.lng).toBe(lng);
+      expect(res2d.lat).toBe(lat);
+    }
+
+    // Main Gate & MGMSS stay unclamped even at 3D minZoom (16.2)
+    for (const [lat, lng] of [
+      [17.9975703, 79.5887762],
+      [17.99585, 79.59225],
+    ]) {
+      const res = constrainKmcCenter(lng, lat, NAV_3D_MIN_ZOOM, false);
+      expect(res.lng).toBe(lng);
+      expect(res.lat).toBe(lat);
+    }
+
+    // Padded 2D fitBounds centers stay untouched at 2D minZoom (mobile) and 15.58 (desktop)
+    const mobile2dCenter = campusUVToLngLat(-41.8, -41.2);
+    const mobileRes = constrainKmcCenter(mobile2dCenter.lng, mobile2dCenter.lat, OVERVIEW_2D_MIN_ZOOM, true);
+    expect(mobileRes.lng).toBe(mobile2dCenter.lng);
+    expect(mobileRes.lat).toBe(mobile2dCenter.lat);
+
+    const desktop2dCenter = campusUVToLngLat(-30.5, -60.0);
+    const desktopRes = constrainKmcCenter(desktop2dCenter.lng, desktop2dCenter.lat, 15.58, true);
+    expect(desktopRes.lng).toBe(desktop2dCenter.lng);
+    expect(desktopRes.lat).toBe(desktop2dCenter.lat);
+  });
+
+  it('clamps extreme off-campus pans inside the 30.968° rotated rectangle at every zoom', () => {
+    const cases: Array<[number, boolean]> = [
+      [OVERVIEW_2D_MIN_ZOOM, true],
+      [15.5, true],
+      [17.5, true],
+      [NAV_3D_MIN_ZOOM, false],
+      [17.0, false],
+      [18.0, false],
+      [20.0, false],
+    ];
+    for (const [zoom, is2d] of cases) {
+      const { halfU, halfV } = getCampusPanHalfExtents(zoom, is2d);
+      expect(halfU).toBeLessThanOrEqual(MAX_PAN_HALF_U_M);
+      expect(halfV).toBeLessThanOrEqual(MAX_PAN_HALF_V_M);
+
+      for (const [dLng, dLat] of [
+        [-0.05, 0],
+        [0.05, 0],
+        [0, -0.05],
+        [0, 0.05],
+        [-0.05, -0.05],
+        [0.05, 0.05],
+        [-0.05, 0.05],
+        [0.05, -0.05],
+      ]) {
+        const res = constrainKmcCenter(KMC_TURF_CENTER_LNG + dLng, KMC_TURF_CENTER_LAT + dLat, zoom, is2d);
+        const uv = lngLatToCampusUV(res.lng, res.lat);
+        expect(Math.abs(uv.u)).toBeLessThanOrEqual(halfU + 1e-4);
+        expect(Math.abs(uv.v)).toBeLessThanOrEqual(halfV + 1e-4);
+      }
+    }
+
+    // Diagonal edge-slide: only u clamps while in-range v stays fixed
+    const offEast = campusUVToLngLat(900, 120);
+    const slid = constrainKmcCenter(offEast.lng, offEast.lat, 20.0, false);
+    const slidUV = lngLatToCampusUV(slid.lng, slid.lat);
+    expect(slidUV.u).toBeCloseTo(MAX_PAN_HALF_U_M, 2);
+    expect(slidUV.v).toBeCloseTo(120, 2);
+  });
+
+  it('enforces mode-specific zoom bounds and handles non-finite inputs safely', () => {
+    expect(constrainKmcCenter(KMC_TURF_CENTER_LNG, KMC_TURF_CENTER_LAT, 12.0, true).zoom).toBe(
+      OVERVIEW_2D_MIN_ZOOM
+    );
+    expect(constrainKmcCenter(KMC_TURF_CENTER_LNG, KMC_TURF_CENTER_LAT, 15.0, false).zoom).toBe(
+      NAV_3D_MIN_ZOOM
+    );
+    expect(constrainKmcCenter(KMC_TURF_CENTER_LNG, KMC_TURF_CENTER_LAT, 25.0, false).zoom).toBe(
+      MAP_MAX_ZOOM
+    );
+    const nanRes = constrainKmcCenter(Number.NaN, Number.NaN, Number.NaN, false);
+    expect(nanRes.lng).toBe(KMC_TURF_CENTER_LNG);
+    expect(nanRes.lat).toBe(KMC_TURF_CENTER_LAT);
+    expect(nanRes.zoom).toBe(NAV_3D_MIN_ZOOM);
   });
 });
 
