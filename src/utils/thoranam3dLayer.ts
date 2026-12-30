@@ -7,6 +7,11 @@ import {
   type CustomRenderMethodInput,
   type Map as MapLibreMap,
 } from 'maplibre-gl';
+import {
+  acquireSharedWebGLRenderer,
+  releaseSharedWebGLRenderer,
+  requestSharedMapRepaint,
+} from './sharedThreeRenderer';
 
 export const KALA_THORANAM_COORDS = {
   lng: 79.588655,
@@ -966,7 +971,6 @@ export function createKalaThoranamCustomLayer(
   let mapRef: MapLibreMap | null = null;
   let auraEnabled = initialAuraEnabled;
   let disposed = false;
-  let rafId = 0;
   let startTimeMs = 0;
 
   const prefersReducedMotion = () =>
@@ -987,17 +991,9 @@ export function createKalaThoranamCustomLayer(
     );
   };
 
-  const stopLoop = () => {
-    if (rafId && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    }
-    rafId = 0;
-  };
-
   const scheduleNextFrame = () => {
     if (
       disposed ||
-      rafId ||
       !auraEnabled ||
       !mapRef ||
       prefersReducedMotion() ||
@@ -1006,13 +1002,7 @@ export function createKalaThoranamCustomLayer(
     ) {
       return;
     }
-    if (typeof requestAnimationFrame !== 'function') return;
-    rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      if (!disposed && auraEnabled && mapRef) {
-        mapRef.triggerRepaint();
-      }
-    });
+    requestSharedMapRepaint(mapRef, 33);
   };
 
   const handleViewportOrVisibilityChange = () => {
@@ -1056,9 +1046,7 @@ export function createKalaThoranamCustomLayer(
         if (auraHandle) {
           auraHandle.group.visible = enabled;
         }
-        if (!enabled) {
-          stopLoop();
-        } else {
+        if (enabled) {
           scheduleNextFrame();
         }
         map.triggerRepaint();
@@ -1070,12 +1058,7 @@ export function createKalaThoranamCustomLayer(
       map.on('moveend', handleViewportOrVisibilityChange);
       map.on('zoomend', handleViewportOrVisibilityChange);
 
-      renderer = new THREE.WebGLRenderer({
-        canvas: map.getCanvas(),
-        context: gl,
-        antialias: true,
-      });
-      renderer.autoClear = false;
+      renderer = acquireSharedWebGLRenderer(map, gl);
 
       // Optional drop-in high-poly .glb replacement if user supplies public/models/kakatiya-thoranam.glb
       const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
@@ -1140,7 +1123,6 @@ export function createKalaThoranamCustomLayer(
 
     onRemove() {
       disposed = true;
-      stopLoop();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleViewportOrVisibilityChange);
       }
@@ -1148,6 +1130,7 @@ export function createKalaThoranamCustomLayer(
         mapRef.off('moveend', handleViewportOrVisibilityChange);
         mapRef.off('zoomend', handleViewportOrVisibilityChange);
         THORANAM_AURORA_CONTROLLERS.delete(mapRef);
+        releaseSharedWebGLRenderer(mapRef);
         mapRef = null;
       }
       if (rootAnchor) {

@@ -5,6 +5,10 @@ import {
   type CustomRenderMethodInput,
   type Map as MapLibreMap,
 } from 'maplibre-gl';
+import {
+  acquireSharedWebGLRenderer,
+  releaseSharedWebGLRenderer,
+} from './sharedThreeRenderer';
 
 export interface JunctionSignLine {
   arrow: '←' | '↑' | '↖' | '↗' | '→' | '↱';
@@ -418,14 +422,20 @@ function disposeSceneResources(root: THREE.Object3D): void {
 }
 
 /**
- * Zero-idle-cost Three.js custom layer rendering physical 3D directional signboards
- * at KMC's major junctions. Hidden automatically in 2D Overview / Picker modes.
+ * Zero-idle-cost Three.js custom layer rendering all 6 directional signboards in a single merged
+ * scene via the shared WebGLRenderer. Hidden automatically in 2D Overview / Picker modes.
  */
 export function createJunctionSignageCustomLayer(initialVisible = true): CustomLayerInterface {
+  const ORIGIN_LNG = 79.59085;
+  const ORIGIN_LAT = 17.99944;
+  const M_PER_DEG_LAT = 110680;
+  const M_PER_DEG_LNG = 111320 * Math.cos((ORIGIN_LAT * Math.PI) / 180);
+  const originMatrix = buildSignMercatorMatrix(ORIGIN_LNG, ORIGIN_LAT, 0);
+
   let visible = initialVisible;
   let renderer: THREE.WebGLRenderer | null = null;
   let camera: THREE.Camera | null = null;
-  let entries: Array<{ scene: THREE.Scene; matrix: THREE.Matrix4 }> = [];
+  let scene: THREE.Scene | null = null;
 
   return {
     id: JUNCTION_SIGNAGE_LAYER_ID,
@@ -434,54 +444,49 @@ export function createJunctionSignageCustomLayer(initialVisible = true): CustomL
 
     onAdd(map: MapLibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext) {
       camera = new THREE.Camera();
-      const backTex = createBackPanelTexture();
+      scene = new THREE.Scene();
+      const hemi = new THREE.HemisphereLight(0xf6eee2, 0x2c2420, 1.35);
+      const dir = new THREE.DirectionalLight(0xffebd1, 1.55);
+      dir.position.set(18, 32, 22);
+      scene.add(hemi, dir);
 
-      entries = KMC_JUNCTION_SIGNBOARDS.map((spec) => {
-        const scene = new THREE.Scene();
-        const hemi = new THREE.HemisphereLight(0xf6eee2, 0x2c2420, 1.35);
-        const dir = new THREE.DirectionalLight(0xffebd1, 1.55);
-        dir.position.set(12, 22, 16);
-        scene.add(hemi, dir);
-        scene.add(buildJunctionSignboardMesh(spec, backTex));
-        return {
-          scene,
-          matrix: buildSignMercatorMatrix(spec.lng, spec.lat, 0),
-        };
-      });
+      const backTex = createBackPanelTexture();
+      for (const spec of KMC_JUNCTION_SIGNBOARDS) {
+        const board = buildJunctionSignboardMesh(spec, backTex);
+        board.position.set(
+          (spec.lng - ORIGIN_LNG) * M_PER_DEG_LNG,
+          0,
+          -(spec.lat - ORIGIN_LAT) * M_PER_DEG_LAT
+        );
+        scene.add(board);
+      }
 
       SIGNAGE_VISIBILITY_SETTERS.set(map, (nextVisible: boolean) => {
         visible = nextVisible;
         map.triggerRepaint();
       });
 
-      renderer = new THREE.WebGLRenderer({
-        canvas: map.getCanvas(),
-        context: gl,
-        antialias: true,
-      });
-      renderer.autoClear = false;
+      renderer = acquireSharedWebGLRenderer(map, gl);
     },
 
     render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
-      if (!visible || !renderer || !camera || entries.length === 0) return;
+      if (!visible || !renderer || !camera || !scene) return;
 
       const mat = args.defaultProjectionData?.mainMatrix ?? args.modelViewProjectionMatrix;
       const baseProj = new THREE.Matrix4().fromArray(mat as ArrayLike<number>);
 
       renderer.resetState();
-      for (const entry of entries) {
-        camera.projectionMatrix.copy(baseProj).multiply(entry.matrix);
-        renderer.render(entry.scene, camera);
-      }
+      camera.projectionMatrix.copy(baseProj).multiply(originMatrix);
+      renderer.render(scene, camera);
     },
 
     onRemove(map: MapLibreMap) {
       SIGNAGE_VISIBILITY_SETTERS.delete(map);
-      for (const entry of entries) {
-        disposeSceneResources(entry.scene);
+      if (scene) {
+        disposeSceneResources(scene);
+        scene = null;
       }
-      entries = [];
-      renderer?.dispose();
+      releaseSharedWebGLRenderer(map);
       renderer = null;
       camera = null;
     },

@@ -869,7 +869,7 @@ def main() -> None:
         {'lng': 79.59040, 'lat': 18.00017, 'label': 'I ♥ KMC', 'kind': 'campus'},
         {'lng': 79.59181, 'lat': 18.00017, 'label': 'Gymkhana (G)\nStudent Body Room (1F)', 'kind': 'campus'},
         {'lng': 79.59370, 'lat': 17.99879, 'label': 'Government College\nof Nursing', 'kind': 'campus'},
-        {'lng': 79.58923, 'lat': 17.99884, 'label': 'KMC Guest House', 'kind': 'campus'},
+        {'lng': 79.58923, 'lat': 17.99884, 'label': 'Hostel', 'kind': 'campus'},
         {'lng': 79.58895, 'lat': 17.99910, 'label': 'District TB\nControl Office', 'kind': 'campus'},
         {'lng': 79.58812, 'lat': 18.00026, 'label': 'KMC Super Speciality\nHospital (PMSSY)', 'kind': 'hospital'},
         {'lng': 79.59225, 'lat': 17.99585, 'label': 'Mahatma Gandhi Memorial\nSuper Speciality Hospital (MGMSS • 24 Floors)', 'kind': 'hospital'},

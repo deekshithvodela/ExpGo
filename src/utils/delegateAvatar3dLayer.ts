@@ -5,6 +5,11 @@ import {
   type CustomRenderMethodInput,
   type Map as MapLibreMap,
 } from 'maplibre-gl';
+import {
+  acquireSharedWebGLRenderer,
+  releaseSharedWebGLRenderer,
+  requestSharedMapRepaint,
+} from './sharedThreeRenderer';
 
 export type DelegateAvatarVariant = 'male' | 'female';
 export type AvatarLocomotionMode = 'idle' | 'walk' | 'jog' | 'hoverboard';
@@ -383,7 +388,7 @@ function buildThemedHoverboard(
       new THREE.Vector3(xSign * 0.248, 0.034, 0.42),
       new THREE.Vector3(xSign * 0.07, 0.042, 0.80),
     ]);
-    const railTube = new THREE.Mesh(new THREE.TubeGeometry(railCurve, 22, 0.017, 6, false), railMat);
+    const railTube = new THREE.Mesh(new THREE.TubeGeometry(railCurve, 14, 0.017, 5, false), railMat);
     group.add(railTube);
   }
 
@@ -866,7 +871,7 @@ export function buildDelegateAvatarGroup(variant: DelegateAvatarVariant): Delega
         new THREE.Vector3(xTip, -len * 0.78, zOut * 1.18),
         new THREE.Vector3(xTip * 0.96, -len, zOut * 0.72),
       ]);
-      const geo = new THREE.TubeGeometry(curve, 18, radiusTop, 10, false);
+      const geo = new THREE.TubeGeometry(curve, 10, radiusTop, 6, false);
       const pos = geo.getAttribute('position');
       const uv = geo.getAttribute('uv');
       const center = new THREE.Vector3();
@@ -944,8 +949,8 @@ export function buildDelegateAvatarGroup(variant: DelegateAvatarVariant): Delega
   ];
   const gripUv = 5 / (veinPts.length - 1);
   const veinCurve = new THREE.CatmullRomCurve3(veinPts);
-  const veinCoreGeo = new THREE.TubeGeometry(veinCurve, 72, 0.022, 8, false);
-  const veinAuraGeo = new THREE.TubeGeometry(veinCurve, 64, 0.042, 8, false);
+  const veinCoreGeo = new THREE.TubeGeometry(veinCurve, 36, 0.022, 6, false);
+  const veinAuraGeo = new THREE.TubeGeometry(veinCurve, 28, 0.042, 6, false);
 
   const veinShaderMat = createCrimsonVeinShaderMaterial(gripUv, false);
   const veinAuraMat = createCrimsonVeinShaderMaterial(gripUv, true);
@@ -1041,13 +1046,10 @@ export function createDelegateAvatarCustomLayer(
   let camera: THREE.Camera | null = null;
   let scene: THREE.Scene | null = null;
   let renderer: THREE.WebGLRenderer | null = null;
-  let keyLight: THREE.DirectionalLight | null = null;
-  let rimLight: THREE.DirectionalLight | null = null;
   let rig: DelegateAvatarRig | null = null;
   let activeVariant: DelegateAvatarVariant = initialState.variant;
   let mapRef: MapLibreMap | null = null;
   let disposed = false;
-  let rafId = 0;
   let lastFrameMs = 0;
 
   const prefersReducedMotion = () =>
@@ -1055,17 +1057,9 @@ export function createDelegateAvatarCustomLayer(
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  const stopLoop = () => {
-    if (rafId && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    }
-    rafId = 0;
-  };
-
-  const scheduleNextFrame = () => {
+  const scheduleNextFrame = (moving = false) => {
     if (
       disposed ||
-      rafId ||
       !state.visible ||
       !mapRef ||
       prefersReducedMotion() ||
@@ -1073,16 +1067,11 @@ export function createDelegateAvatarCustomLayer(
     ) {
       return;
     }
-    if (typeof requestAnimationFrame !== 'function') return;
-    rafId = requestAnimationFrame(() => {
-      rafId = 0;
-      if (!disposed && state.visible && mapRef) {
-        mapRef.triggerRepaint();
-      }
-    });
+    // Full 60 FPS while walking/jogging/hoverboarding/gliding; smooth 30 FPS idle breathing saves mobile battery/thermals
+    requestSharedMapRepaint(mapRef, moving ? 0 : 33);
   };
 
-  const handleVisibility = () => scheduleNextFrame();
+  const handleVisibility = () => scheduleNextFrame(locomotionMode !== 'idle');
 
   return {
     id: 'delegate-avatar-3d',
@@ -1096,16 +1085,11 @@ export function createDelegateAvatarCustomLayer(
       camera = new THREE.Camera();
       scene = new THREE.Scene();
 
-      // Twilight warm-key + crisp cool rim light framing white lab coat & dark hair silhouette
-      const ambient = new THREE.AmbientLight(0xdce2ee, 0.62);
-      const hemi = new THREE.HemisphereLight(0xf6eee2, 0x3b1e1d, 1.15);
-      keyLight = new THREE.DirectionalLight(0xffebd1, 2.35);
+      // Lightweight 2-light twilight rig framing white lab coat & dark hair cleanly on mobile GPUs
+      const hemi = new THREE.HemisphereLight(0xf6eee2, 0x3b1e1d, 1.45);
+      const keyLight = new THREE.DirectionalLight(0xffebd1, 2.35);
       keyLight.position.set(16, 26, -18);
-      rimLight = new THREE.DirectionalLight(0x9fb8de, 1.25);
-      rimLight.position.set(-18, 16, 16);
-      const crimsonBounce = new THREE.DirectionalLight(0xd84638, 0.45);
-      crimsonBounce.position.set(0, -10, -14);
-      scene.add(ambient, hemi, keyLight, rimLight, crimsonBounce);
+      scene.add(hemi, keyLight);
 
       rig = buildDelegateAvatarGroup(activeVariant);
       rig.setLiveColor(state.isLive);
@@ -1119,7 +1103,8 @@ export function createDelegateAvatarCustomLayer(
           currentLat = nextState.lat;
           currentLng = nextState.lng;
         } else if (stepDist >= 0.4) {
-          walkHoldTimerSec = Math.max(walkHoldTimerSec, 0.6);
+          // Hold walk cycle for 2.2s to bridge 1.0–2.5s mobile GPS fix intervals with zero stop-start hitch
+          walkHoldTimerSec = Math.max(walkHoldTimerSec, 2.2);
           targetHeadingDeg = (bearingRadBetween({ lat: currentLat, lng: currentLng }, nextState) * 180) / Math.PI;
         }
 
@@ -1143,31 +1128,25 @@ export function createDelegateAvatarCustomLayer(
           rig.root.visible = state.visible;
         }
         if (state.visible) {
-          scheduleNextFrame();
+          scheduleNextFrame(walkHoldTimerSec > 0 || stepDist >= 0.4 || locomotionMode !== 'idle');
         } else {
-          stopLoop();
+          map.triggerRepaint();
         }
-        map.triggerRepaint();
       });
 
       if (typeof document !== 'undefined') {
         document.addEventListener('visibilitychange', handleVisibility);
       }
 
-      renderer = new THREE.WebGLRenderer({
-        canvas: map.getCanvas(),
-        context: gl,
-        antialias: true,
-      });
-      renderer.autoClear = false;
-      scheduleNextFrame();
+      renderer = acquireSharedWebGLRenderer(map, gl);
+      scheduleNextFrame(false);
     },
 
     render(_gl: WebGLRenderingContext | WebGL2RenderingContext, args: CustomRenderMethodInput) {
       if (!renderer || !scene || !camera || !rig || !state.visible) return;
 
       const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      const dt = Math.min(0.08, Math.max(0.004, (nowMs - lastFrameMs) / 1000));
+      const dt = Math.min(0.15, Math.max(0.004, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
 
       // 1. Smooth position gliding + travel bearing update
@@ -1186,10 +1165,11 @@ export function createDelegateAvatarCustomLayer(
 
       const movedDist = metersBetween(prevPos, { lat: currentLat, lng: currentLng });
       const instSpeed = movedDist / dt;
+      const speedAlpha = 1 - Math.exp(-3.5 * dt);
       if (typeof state.speedMps === 'number' && Number.isFinite(state.speedMps) && state.speedMps >= 0) {
-        smoothedSpeedMps = smoothedSpeedMps * 0.8 + Math.max(state.speedMps, instSpeed * 0.85) * 0.2;
+        smoothedSpeedMps += (Math.max(state.speedMps, instSpeed * 0.85) - smoothedSpeedMps) * speedAlpha;
       } else {
-        smoothedSpeedMps = smoothedSpeedMps * 0.82 + instSpeed * 0.18;
+        smoothedSpeedMps += (instSpeed - smoothedSpeedMps) * speedAlpha;
       }
       walkHoldTimerSec = Math.max(0, walkHoldTimerSec - dt);
 
@@ -1205,13 +1185,6 @@ export function createDelegateAvatarCustomLayer(
       const nextYawRad = prevYawRad + yawDiff * (1 - Math.exp(-10.5 * dt));
       currentHeadingDeg = ((Math.PI - nextYawRad) * 180) / Math.PI;
       const turnRate = Math.max(-1, Math.min(1, yawDiff * 1.4));
-
-      // Keep world lighting anchored relative to sky instead of spinning with the character
-      if (keyLight && rimLight) {
-        const lAngle = 0.65 - nextYawRad;
-        keyLight.position.set(Math.sin(lAngle) * 24, 26, Math.cos(lAngle) * 24);
-        rimLight.position.set(-Math.sin(lAngle) * 22, 16, -Math.cos(lAngle) * 22);
-      }
 
       // 2. Locomotion mode (Idle / Walk / Jog / Vehicle Hoverboard) with smooth blend
       locomotionMode = resolveLocomotionMode(locomotionMode, smoothedSpeedMps, walkHoldTimerSec > 0, distRemaining);
@@ -1230,7 +1203,8 @@ export function createDelegateAvatarCustomLayer(
       rig.veinAuraMat.uniforms.uSpeedFactor.value = 0.9 + motionMag * 1.8;
       rig.setHoverboardBlend(hoverBlend, t);
 
-      // 3. Drive skeletal limbs (matching card pose when idle/walking, Subway Surfers carving on hoverboard!)
+      // 3. Drive skeletal limbs with frame-rate-independent exponential smoothing
+      const damp = Math.exp(-10.0 * dt);
       if (prefersReducedMotion()) {
         rig.leftLegPivot.rotation.set(0, 0, 0);
         rig.rightLegPivot.rotation.set(0, 0, 0);
@@ -1255,16 +1229,16 @@ export function createDelegateAvatarCustomLayer(
         if (rig.hairBackPivot) rig.hairBackPivot.rotation.x = -0.38 - Math.sin(t * 13.0) * 0.06;
       } else if (locomotionMode === 'idle') {
         const breathe = Math.sin(t * 2.1);
-        rig.tiltPivot.rotation.z *= 0.85;
+        rig.tiltPivot.rotation.z *= damp;
         rig.headGroup.rotation.set(0, 0, 0);
-        rig.leftLegPivot.rotation.set(rig.leftLegPivot.rotation.x * 0.82, 0, 0);
-        rig.rightLegPivot.rotation.set(rig.rightLegPivot.rotation.x * 0.82, 0, 0);
+        rig.leftLegPivot.rotation.set(rig.leftLegPivot.rotation.x * damp, 0, 0);
+        rig.rightLegPivot.rotation.set(rig.rightLegPivot.rotation.x * damp, 0, 0);
         rig.leftUpperArmPivot.rotation.set(breathe * 0.035, 0, 0.09);
         rig.leftForearmPivot.rotation.set(-0.14, 0, 0);
         // Preserve heroic collector-card raised vein grip stance even while idling!
         rig.rightUpperArmPivot.rotation.set(0.08 + breathe * 0.025, 0, -0.68);
         rig.rightForearmPivot.rotation.set(-0.35, 0, -0.92 + breathe * 0.03);
-        rig.torsoGroup.rotation.set(rig.torsoGroup.rotation.x * 0.85, rig.torsoGroup.rotation.y * 0.85, 0);
+        rig.torsoGroup.rotation.set(rig.torsoGroup.rotation.x * damp, rig.torsoGroup.rotation.y * damp, 0);
         rig.coatTailPivot.rotation.x = 0.04 + breathe * 0.025;
         rig.bodyPivot.position.y = breathe * 0.015;
         if (rig.hairBackPivot) rig.hairBackPivot.rotation.x = -0.04 + breathe * 0.025;
@@ -1316,25 +1290,24 @@ export function createDelegateAvatarCustomLayer(
       renderer.resetState();
       renderer.render(scene, camera);
 
-      scheduleNextFrame();
+      const isActiveMotion = locomotionMode !== 'idle' || distRemaining > 0.06 || hoverBlend > 0.02;
+      scheduleNextFrame(isActiveMotion);
     },
 
     onRemove() {
       disposed = true;
-      stopLoop();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibility);
       }
       if (mapRef) {
         AVATAR_CONTROLLERS.delete(mapRef);
+        releaseSharedWebGLRenderer(mapRef);
         mapRef = null;
       }
       if (rig) {
         disposeObject3D(rig.root);
         rig = null;
       }
-      keyLight = null;
-      rimLight = null;
       scene = null;
       camera = null;
       renderer = null;

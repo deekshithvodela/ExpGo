@@ -85,8 +85,8 @@ export function smoothHeadingDegrees(prev: number | null, next: number, alpha = 
   return normalizeDegrees(current + delta * alpha);
 }
 
-const COMPASS_THROTTLE_MS = 80;
-const COMPASS_DEADBAND_DEG = 3;
+const COMPASS_THROTTLE_MS = 200;
+const COMPASS_DEADBAND_DEG = 4;
 const COMPASS_SMOOTH_ALPHA = 0.25;
 
 export function extractCompassHeading(

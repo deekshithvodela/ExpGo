@@ -24,6 +24,14 @@ import {
   buildJunctionSignboardMesh,
 } from '../../src/utils/junctionSignage3dLayer';
 import {
+  MED_TECH_EXPO_ARCH,
+  MED_TECH_EXPO_STALLS,
+  NRI_COMPOUND_FENCE_SEGMENTS,
+  NRI_COMPOUND_GATES,
+  NRI_COMPOUND_POLYGON,
+  buildNriCompoundGroup,
+} from '../../src/utils/nriCompound3dLayer';
+import {
   KMC_TURF_CENTER_LAT,
   KMC_TURF_CENTER_LNG,
   MAP_MAX_ZOOM,
@@ -423,6 +431,65 @@ describe('KMC rotated zoom-scaled pan bounds', () => {
     expect(nanRes.lng).toBe(KMC_TURF_CENTER_LNG);
     expect(nanRes.lat).toBe(KMC_TURF_CENTER_LAT);
     expect(nanRes.zoom).toBe(NAV_3D_MIN_ZOOM);
+  });
+});
+
+describe('Hostel label & 3D NRI Compound / Med Tech Expo', () => {
+  it('renames only the display label to Hostel while keeping building polygon name intact', () => {
+    const labels = KMC_BUILDING_LABELS_GEOJSON.features.map((f) => f.properties.label);
+    expect(labels).toContain('Hostel');
+    expect(labels).not.toContain('KMC Guest House');
+    expect(
+      KMC_CAMPUS_BUILDINGS_GEOJSON.features.some((f) => f.properties.name === 'KMC Guest House')
+    ).toBe(true);
+  });
+
+  it('encloses NRI compound cleanly, keeps internal roads navigable, and clears walls/road', () => {
+    // Inside compound
+    expect(isPointInsidePolygon(79.59085, 17.99944, NRI_COMPOUND_POLYGON)).toBe(true); // NRI center
+    expect(isPointInsidePolygon(79.5909873, 17.999753, NRI_COMPOUND_POLYGON)).toBe(true); // T-junction
+    expect(isPointInsidePolygon(79.59069, 17.99919, NRI_COMPOUND_POLYGON)).toBe(true); // south annex
+    // Outside compound
+    expect(isPointInsidePolygon(79.5901883, 17.9997834, NRI_COMPOUND_POLYGON)).toBe(false); // Main Campus Ave
+    expect(isPointInsidePolygon(79.5909741, 18.0000872, NRI_COMPOUND_POLYGON)).toBe(false); // Central Park Loop
+
+    // Internal navigable road edges stay intact
+    const edgeSet = new Set(KMC_ROAD_EDGES.map(([a, b]) => `${a}<->${b}`));
+    const hasEdge = (a: string, b: string) => edgeSet.has(`${a}<->${b}`) || edgeSet.has(`${b}<->${a}`);
+    expect(hasEdge('n8186027385', 'n8186027380')).toBe(true);
+    expect(hasEdge('n8186027384', 'n8186027383')).toBe(true);
+    expect(hasEdge('n8186027383', 'n8186027381')).toBe(true);
+    expect(hasEdge('n8186027381', 'n8186027380')).toBe(true);
+    expect(hasEdge('n8186027380', 'n8186027389')).toBe(true);
+    expect(hasEdge('n8186027389', 'n8186027390')).toBe(true);
+
+    // Fence, gates, arch, and 6 stalls all sit inside campus; stalls clear NRI wall & road centerline
+    expect(NRI_COMPOUND_FENCE_SEGMENTS).toHaveLength(7);
+    expect(NRI_COMPOUND_GATES).toHaveLength(2);
+    expect(MED_TECH_EXPO_STALLS).toHaveLength(6);
+
+    const nriFeat = KMC_CAMPUS_BUILDINGS_GEOJSON.features.find(
+      (f) => f.properties.name === 'NRI Alumni Auditorium'
+    )!;
+    const nriPoly = nriFeat.geometry.coordinates[0];
+
+    expect(isPointInsidePolygon(MED_TECH_EXPO_ARCH.lng, MED_TECH_EXPO_ARCH.lat, KMC_NAVIGABLE_CAMPUS_POLYGON)).toBe(true);
+    expect(MED_TECH_EXPO_ARCH.clearHeightM).toBeGreaterThanOrEqual(4.8);
+
+    for (const stall of MED_TECH_EXPO_STALLS) {
+      expect(isPointInsidePolygon(stall.lng, stall.lat, KMC_NAVIGABLE_CAMPUS_POLYGON)).toBe(true);
+      expect(isPointInsidePolygon(stall.lng, stall.lat, NRI_COMPOUND_POLYGON)).toBe(true);
+      expect(isPointInsidePolygon(stall.lng, stall.lat, nriPoly)).toBe(false);
+    }
+
+    const group = buildNriCompoundGroup();
+    expect(group.getObjectByName('nri-gate-nw')).toBeDefined();
+    expect(group.getObjectByName('nri-gate-sw')).toBeDefined();
+    expect(group.getObjectByName('med-tech-expo-arch-front')).toBeDefined();
+    expect(group.getObjectByName('med-tech-expo-arch-back')).toBeDefined();
+    for (let i = 1; i <= 6; i++) {
+      expect(group.getObjectByName(`med-tech-stall-${i}`)).toBeDefined();
+    }
   });
 });
 

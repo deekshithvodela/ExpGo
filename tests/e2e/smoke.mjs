@@ -380,6 +380,11 @@ async function main() {
     if ((await page.locator('[data-testid="inapp-turn-banner"]').count()) === 0) {
       throw new Error('Active route failed to persist in Overview mode');
     }
+    // 2D mode switch preserves current zoom/location; minimize sheet so Recenter rail is clickable, then fit full campus before clicking Library
+    await page.click('[data-testid="inapp-turn-banner"]');
+    await page.waitForTimeout(250);
+    await page.click('[data-testid="map-recenter-btn"]');
+    await page.waitForTimeout(600);
     // Clickable building name tag in overview -> opens card -> Directions shows turn steps
     await page.click('[data-testid="building-tag-library"]');
     await page.waitForSelector('[data-testid="building-nav-card"]:has-text("Library")');

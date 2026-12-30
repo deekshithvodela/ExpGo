@@ -43,6 +43,11 @@ import {
   JUNCTION_SIGNAGE_LAYER_ID,
   setJunctionSignageVisible,
 } from '../utils/junctionSignage3dLayer';
+import {
+  createNriCompoundCustomLayer,
+  NRI_COMPOUND_LAYER_ID,
+  setNriCompoundVisible,
+} from '../utils/nriCompound3dLayer';
 import { type HybridIndoorRouteResult } from '../utils/indoorRouter';
 import {
   ALL_INDOOR_ROOM_POIS,
@@ -375,7 +380,7 @@ const CAMPUS_OVERVIEW_LABEL_META: Record<string, { compact: string; priority: nu
   'Government College\nof Nursing': { compact: 'Nursing\nCollege', priority: 58 },
   'Union Bank': { compact: 'Union Bank', priority: 55 },
   'I ♥ KMC': { compact: 'I ♥ KMC', priority: 50 },
-  'KMC Guest House': { compact: 'Guest House', priority: 45 },
+  Hostel: { compact: 'Hostel', priority: 45 },
   'Main Gate Inward': { compact: 'Main Gate', priority: 42 },
   'Post Office': { compact: 'Post Office', priority: 25 },
   'Main Gate Outward': { compact: 'Gate Out', priority: 22 },
@@ -401,6 +406,7 @@ function fitCampusOverview2d(map: MapLibreMap, containerWidth: number, duration:
 
 const TPP_DEFAULT_PITCH = 74;
 const TPP_DEFAULT_ZOOM = 20.0;
+const CAMPUS_GATE_PREVIEW_POS = { lat: 17.9975703, lng: 79.5887762 };
 
 function getTppPadding(containerHeightPx: number) {
   const top = Math.round(Math.max(82, Math.min(240, (containerHeightPx || 640) * 0.28)));
@@ -706,6 +712,7 @@ function MapLibre3DStage({
   const lastZoomNonceRef = useRef(zoomCommandNonce);
   const lastTiltRef = useRef(tilt67);
   const lastOverview2dRef = useRef<boolean | null>(null);
+  const lastCameraSyncOverviewRef = useRef(overview2dMode);
   const overview2dRef = useRef(overview2dMode);
   overview2dRef.current = overview2dMode;
   const lastHeadingRef = useRef(headingDeg);
@@ -726,6 +733,7 @@ function MapLibre3DStage({
         minZoom: overview2dMode ? OVERVIEW_2D_MIN_ZOOM : NAV_3D_MIN_ZOOM,
         maxZoom: MAP_MAX_ZOOM,
         maxPitch: 78,
+        pixelRatio: typeof window !== 'undefined' ? Math.min(window.devicePixelRatio || 1, 2) : 1,
         canvasContextAttributes: { alpha: true, antialias: true },
         transformConstrain: (lngLat, zoom) => {
           const next = constrainKmcCenter(lngLat.lng, lngLat.lat, zoom, overview2dRef.current);
@@ -908,6 +916,15 @@ function MapLibre3DStage({
               },
             },
             {
+              id: 'tree-canopy-shadow',
+              type: 'fill',
+              source: 'kmc-tree-canopies-lower',
+              paint: {
+                'fill-color': '#0b110c',
+                'fill-opacity': 0.38,
+              },
+            },
+            {
               id: 'buildings-3d',
               type: 'fill-extrusion',
               source: 'kmc-buildings',
@@ -1059,15 +1076,6 @@ function MapLibre3DStage({
                 'fill-extrusion-base': ['get', 'base'],
                 'fill-extrusion-height': ['get', 'height'],
                 'fill-extrusion-opacity': 0.96,
-              },
-            },
-            {
-              id: 'tree-canopy-shadow',
-              type: 'fill',
-              source: 'kmc-tree-canopies-lower',
-              paint: {
-                'fill-color': '#0b110c',
-                'fill-opacity': 0.72,
               },
             },
             {
@@ -1246,6 +1254,15 @@ function MapLibre3DStage({
           // Non-fatal fallback if optional 3D signage layer fails to initialize
         }
       }
+      if (!map.getLayer(NRI_COMPOUND_LAYER_ID)) {
+        try {
+          map.addLayer(
+            createNriCompoundCustomLayer(!overview2dRef.current && !pickerModeRef.current)
+          );
+        } catch {
+          // Non-fatal fallback if optional 3D NRI compound/expo layer fails to initialize
+        }
+      }
     });
 
     map.on('click', (ev) => {
@@ -1258,12 +1275,18 @@ function MapLibre3DStage({
       if (pickerModeRef.current) return;
       const feat = ev.features?.[0];
       const name = feat?.properties?.name as string | undefined;
-      if (name === 'KMC Skill Center') {
-        onInspectSkillCenterRef.current?.('kmc-skill-center');
-      } else if (name === 'Kakatiya Medical College Main Bldg') {
-        onInspectSkillCenterRef.current?.('kmc-main-bldg');
-      } else if (name === 'Sports Auditorium') {
-        onInspectSkillCenterRef.current?.('kmc-sports-auditorium');
+      const targetMeta: Record<string, { label: string; indoorId: IndoorBuildingId }> = {
+        'KMC Skill Center': { label: 'Skill Center', indoorId: 'kmc-skill-center' },
+        'Kakatiya Medical College Main Bldg': { label: 'Main Building', indoorId: 'kmc-main-bldg' },
+        'Sports Auditorium': { label: 'Sports Auditorium', indoorId: 'kmc-sports-auditorium' },
+      };
+      const hit = name ? targetMeta[name] : undefined;
+      if (!hit) return;
+      const tagTarget = findClickableBuildingByLabel(hit.label);
+      if (tagTarget && onSelectBuildingTagRef.current) {
+        onSelectBuildingTagRef.current(tagTarget);
+      } else {
+        onInspectSkillCenterRef.current?.(hit.indoorId);
       }
     };
     map.on('click', 'buildings-3d-interactive', handleBuildingClick);
@@ -1420,11 +1443,16 @@ function MapLibre3DStage({
       if (el.dataset.center !== centerKey) {
         el.dataset.center = centerKey;
       }
+      const roundedPitch = String(Math.round(map.getPitch()));
+      if (el.dataset.pitch !== roundedPitch) {
+        el.dataset.pitch = roundedPitch;
+      }
     };
     const initialCenter = map.getCenter();
     el.dataset.bearing = String(Math.round(map.getBearing()));
     el.dataset.zoom = map.getZoom().toFixed(2);
     el.dataset.center = `${initialCenter.lat.toFixed(6)},${initialCenter.lng.toFixed(6)}`;
+    el.dataset.pitch = String(Math.round(map.getPitch()));
     syncMarkerAltitudesRef.current = syncMarkerAltitudes;
     map.on('move', syncMarkerAltitudes);
 
@@ -1519,23 +1547,39 @@ function MapLibre3DStage({
     lastOverview2dRef.current = overview2dMode;
 
     const applyMode = () => {
+      const currentCenter = map.getCenter();
+      const currentZoom = map.getZoom();
       map.setMinZoom(overview2dMode ? OVERVIEW_2D_MIN_ZOOM : NAV_3D_MIN_ZOOM);
       applyCampusOverview2dStyle(map, overview2dMode);
       setJunctionSignageVisible(map, !overview2dMode && !pickerMode);
+      setNriCompoundVisible(map, !overview2dMode && !pickerMode);
+      if (isInitialSync) {
+        syncMarkerAltitudesRef.current();
+        return;
+      }
       if (overview2dMode) {
         map.stop();
-        map.setPadding({ top: 0, bottom: 0, left: 0, right: 0 });
-        fitCampusOverview2d(map, containerRef.current?.clientWidth ?? 1024, 0);
-      } else if (!isInitialSync) {
+        const flatPad = { top: 0, bottom: 0, left: 0, right: 0 };
+        map.setPadding(flatPad);
+        map.easeTo({
+          center: currentCenter,
+          zoom: currentZoom,
+          pitch: 0,
+          bearing: 0,
+          padding: flatPad,
+          duration: 350,
+        });
+      } else {
+        map.stop();
         const pad = getTppPadding(containerRef.current?.clientHeight ?? 640);
         map.setPadding(pad);
         map.easeTo({
-          center: [delegatePos.lng, delegatePos.lat],
-          zoom: Math.max(NAV_3D_MIN_ZOOM, zoomLevel),
+          center: currentCenter,
+          zoom: Math.max(NAV_3D_MIN_ZOOM, currentZoom),
           pitch: tilt67 ? TPP_DEFAULT_PITCH : 0,
           bearing: headingDeg,
           padding: pad,
-          duration: 475,
+          duration: 400,
         });
       }
       syncMarkerAltitudesRef.current();
@@ -1550,6 +1594,8 @@ function MapLibre3DStage({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
+    const modeJustChanged = lastCameraSyncOverviewRef.current !== overview2dMode;
+    lastCameraSyncOverviewRef.current = overview2dMode;
     const zoomChanged = zoomCommandNonce !== lastZoomNonceRef.current;
     const tiltChanged = tilt67 !== lastTiltRef.current;
     const headingChanged =
@@ -1558,11 +1604,21 @@ function MapLibre3DStage({
     lastTiltRef.current = tilt67;
     lastHeadingRef.current = headingDeg;
     lastHeadingNonceRef.current = headingCommandNonce;
-    if (!zoomChanged && !tiltChanged && !headingChanged) return;
+    // Mode switches already animate pitch, bearing, padding, and preserved center/zoom in applyMode.
+    if (modeJustChanged || (!zoomChanged && !tiltChanged && !headingChanged)) return;
+    const easeOpts: { pitch?: number; bearing?: number; zoom?: number } = {};
+    if (!overview2dMode && tiltChanged) {
+      easeOpts.pitch = tilt67 ? TPP_DEFAULT_PITCH : 0;
+    }
+    if (headingChanged) {
+      easeOpts.bearing = overview2dMode && headingDeg !== 0 ? 0 : headingDeg;
+    }
+    if (zoomChanged) {
+      easeOpts.zoom = zoomLevel;
+    }
+    if (Object.keys(easeOpts).length === 0) return;
     map.easeTo({
-      ...(!overview2dMode && tiltChanged ? { pitch: tilt67 ? TPP_DEFAULT_PITCH : 0 } : {}),
-      ...(headingChanged ? { bearing: overview2dMode && headingDeg !== 0 ? 0 : headingDeg } : {}),
-      ...(zoomChanged ? { zoom: zoomLevel } : {}),
+      ...easeOpts,
       duration: 400,
     });
   }, [tilt67, headingDeg, headingCommandNonce, zoomLevel, zoomCommandNonce, overview2dMode]);
@@ -1585,7 +1641,9 @@ function MapLibre3DStage({
       }
       return;
     }
-    const followPos = !pickerMode ? projectPointToNearestRoadSegment(delegatePos, 14) : delegatePos;
+    const effectiveAvatarPos =
+      delegateSource === 'gps_adjacent_outside' ? CAMPUS_GATE_PREVIEW_POS : delegatePos;
+    const followPos = !pickerMode ? projectPointToNearestRoadSegment(effectiveAvatarPos, 14) : effectiveAvatarPos;
     const pad = getTppPadding(containerRef.current?.clientHeight ?? 640);
     const isHighSpeed = typeof delegateSpeedMps === 'number' && delegateSpeedMps >= 5.2;
     map.easeTo({
@@ -1919,10 +1977,15 @@ function MapLibre3DStage({
       delegateSource === 'gps_on_campus' || delegateSource === 'manual_anchor';
     const dotColor = isLiveBody ? '#d83a2f' : '#c78b32';
     const show3dDoll = !overview2dMode && !pickerMode;
-    const enclosingBuilding = show3dDoll ? findEnclosingCampusBuilding(delegatePos) : null;
+    // Preview amber doll at Main Gate apex when user is adjacent outside campus so it never vanishes off-screen
+    const baseAvatarPos =
+      delegateSource === 'gps_adjacent_outside'
+        ? CAMPUS_GATE_PREVIEW_POS
+        : delegatePos;
+    const enclosingBuilding = show3dDoll ? findEnclosingCampusBuilding(baseAvatarPos) : null;
     const isIndoors = Boolean(enclosingBuilding);
-    const roadSnap = show3dDoll && !isIndoors ? projectPointToNearestRoadSegment(delegatePos, 14) : null;
-    const dollPos = roadSnap && roadSnap.snapped ? { lat: roadSnap.lat, lng: roadSnap.lng } : delegatePos;
+    const roadSnap = show3dDoll && !isIndoors ? projectPointToNearestRoadSegment(baseAvatarPos, 14) : null;
+    const dollPos = roadSnap && roadSnap.snapped ? { lat: roadSnap.lat, lng: roadSnap.lng } : baseAvatarPos;
     const dollHeading =
       typeof userHeadingDeg === 'number' && Number.isFinite(userHeadingDeg)
         ? userHeadingDeg
@@ -3118,7 +3181,7 @@ export function KmcCampusMap({
   const [radarOpen, setRadarOpen] = useState<boolean>(false);
   const [tilt67, setTilt67] = useState<boolean>(!pickerMode || allow3DPicker);
   const [zoomLevel, setZoomLevel] = useState<number>(pickerMode ? 17.5 : TPP_DEFAULT_ZOOM);
-  const [zoomCommandNonce, setZoomCommandNonce] = useState<number>(0);
+  const [zoomCommandNonce] = useState<number>(0);
   const [recenterNonce, setRecenterNonce] = useState<number>(0);
   const [followUser, setFollowUser] = useState<boolean>(true);
   const [gpsPromptDismissed, setGpsPromptDismissed] = useState<boolean>(false);
@@ -3895,7 +3958,6 @@ export function KmcCampusMap({
             if (viewMode === 'pokemon_nav' && !pickerMode) {
               setTilt67(true);
               setZoomLevel(TPP_DEFAULT_ZOOM);
-              setZoomCommandNonce((n) => n + 1);
             }
             setRecenterNonce((n) => n + 1);
           }}
